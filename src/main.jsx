@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import './liquid-glass.css';
 import './pwa';
 import AuthGate from './AuthGate';
 import Dashboard from './Dashboard';

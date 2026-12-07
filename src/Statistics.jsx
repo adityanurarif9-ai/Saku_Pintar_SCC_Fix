@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { availableMonths, statistics } from './statistics-utils';
 import { jakartaMonth, monthLabel } from './history-utils';
 import SchoolReportExport from './SchoolReportExport';
@@ -26,13 +26,13 @@ function Categories({ report, money }) {
 }
 export default function Statistics({ activities, money, hidden, onToggleHidden, onNotice, studentName, currentBalance }) {
   const [month, setMonth] = useState(jakartaMonth());
+  const exportRef = useRef(null);
   const months = availableMonths(activities);
   const report = useMemo(() => statistics(activities, month), [activities, month]);
   const change = report.expenseChange;
   return <section className="statistics-page">
-    <div className="stats-title"><span className="stats-page-icon"><ChartIcon/></span><div><h2>Statistik</h2><p>Kenali arah uangmu, bulan demi bulan.</p></div></div>
+    <div className="stats-title"><span className="stats-page-icon"><ChartIcon/></span><div><h2>Statistik</h2><p>Kenali arah uangmu, bulan demi bulan.</p></div><button className="stats-export-shortcut" onClick={() => exportRef.current?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })}>Unduh Excel</button></div>
     <label className="stats-period">Periode laporan<select aria-label="Periode statistik" value={month} onChange={event => setMonth(event.target.value)}>{months.map(value => <option value={value} key={value}>{monthLabel(value)}</option>)}</select></label>
-    <SchoolReportExport activities={activities} month={month} studentName={studentName} currentBalance={currentBalance} onNotice={onNotice}/>
     <section className="stats-hero"><div><span>SELISIH ARUS KAS</span><button onClick={onToggleHidden} aria-label={hidden ? 'Tampilkan nominal statistik' : 'Sembunyikan nominal statistik'}>{hidden ? 'Tampilkan' : 'Sembunyikan'}</button></div><strong>{money(report.net)}</strong><p>Pemasukan dikurangi pengeluaran</p><span className="stats-status">{!report.count ? 'Belum ada transaksi bulan ini' : report.net > 0 ? 'Pemasukan lebih besar dari pengeluaran' : report.net < 0 ? 'Pengeluaran lebih besar dari pemasukan' : 'Pemasukan dan pengeluaran seimbang'}</span></section>
     <div className="stats-totals"><article><span className="stats-total-icon green">↙</span><p>Pemasukan</p><strong>{money(report.income)}</strong></article><article><span className="stats-total-icon red">↗</span><p>Pengeluaran</p><strong>{money(report.expense)}</strong></article></div>
     <div className={`stats-comparison${change !== null && change <= 0 ? ' comparison-down' : ''}`}><span aria-hidden="true">{change === null ? '↔' : change <= 0 ? '↘' : '↗'}</span><p>{change === null ? 'Belum ada pengeluaran bulan lalu sebagai pembanding.' : change === 0 ? 'Pengeluaran sama dengan total bulan lalu.' : <>Pengeluaran <strong>{Math.abs(change).toLocaleString('id-ID', { maximumFractionDigits: 1 })}% {change < 0 ? 'lebih rendah' : 'lebih tinggi'}</strong> dibanding total bulan lalu.</>}<small>{month === jakartaMonth() ? 'Bulan ini masih berjalan. ' : ''}Transfer ke celengan tidak dihitung sebagai pengeluaran.</small></p></div>
@@ -40,5 +40,6 @@ export default function Statistics({ activities, money, hidden, onToggleHidden, 
     <Trend key={month} rows={report.trend} money={money}/>
     <Categories report={report} money={money}/>
     <section className="stats-card stats-details"><h3>Sekilas periode ini</h3><div><span>Rata-rata keluar / hari<small>Total pengeluaran dibagi {report.days} hari kalender</small></span><strong>{money(report.dailyAverage)}</strong></div><div><span>Disisihkan ke celengan<small>Transfer dan setoran awal target</small></span><strong>{money(report.transfer)}</strong></div><div><span>Transaksi tercatat<small>Masuk, keluar, dan transfer</small></span><strong>{report.count}</strong></div><p className="stats-footnote">Selisih arus kas bukan saldo akhir dompet dan tidak mengurangi transfer tabungan.</p></section>
+    <div className="school-report-anchor" ref={exportRef}><SchoolReportExport activities={activities} month={month} studentName={studentName} currentBalance={currentBalance} onNotice={onNotice}/></div>
   </section>;
 }

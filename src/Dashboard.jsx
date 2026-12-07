@@ -9,7 +9,7 @@ import History, { ActivityList } from './History';
 import ExpenseSummary from './ExpenseSummary';
 import { readPreferences, savePreference } from './preferences';
 import { jakartaMonth, monthLabel } from './history-utils';
-import ExpenseEntry, { ExpenseDock } from './ExpenseEntry';
+import { ExpenseDock, ReceiptIcon } from './ExpenseEntry';
 import AccountPanel from './AccountPanel';
 import UserAvatar from './UserAvatar';
 import Statistics from './Statistics';
@@ -27,8 +27,9 @@ function NavIcon({ name }) {
 function Goal({ goal, money }) {
   const percent = goal.target > 0 ? Math.min(100, Math.round(goal.saved / goal.target * 100)) : 0;
   return <article className="goal-card">
-    <h3>{goal.name} — Target {money(goal.target)}</h3>
-    <p>Terkumpul {money(goal.saved)} ({percent}%)</p>
+    <div className="goal-heading"><h3>{goal.name}</h3><span>{percent}%</span></div>
+    <p className="goal-target">Target {money(goal.target)}</p>
+    <p className="goal-saved">Terkumpul {money(goal.saved)}</p>
     <p className="goal-remaining">{goal.saved >= goal.target ? '✓ Target tercapai. Hebat, pertahankan kebiasaanmu!' : `Tinggal ${money(goal.target - goal.saved)} menuju target`}</p>
     {goal.notes && <p className="goal-notes">{goal.notes}</p>}
     <div className="progress" role="progressbar" aria-label={`Tabungan ${goal.name}`} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
@@ -128,34 +129,30 @@ export default function Dashboard({ account, api = defaultApi, runtime }) {
     <main key={tab} ref={mainRef} className={`page-content${showExpenseDock ? ' with-expense-dock' : ''}`} inert={blocked ? true : undefined}>
       {tab === 'Admin' && account.profile.role === 'admin' ? <AdminPanel runtime={runtime}/> : walletLoading ? <WalletSkeleton /> : walletFailure ? <section><p className="auth-error" role="alert">{walletFailure}</p><button className="full-button" onClick={() => setReload(value => value + 1)}>Coba Lagi</button></section> : <>
       <div className="wallet-toolbar"><span>{tab === 'Statistik' ? 'Laporan transaksi' : monthLabel(jakartaMonth())}</span><button onClick={() => { setNotice(null); setReload(value => value + 1); }} aria-label="Muat ulang data dompet">↻ Perbarui</button></div>
-      {tab === 'Beranda' && <>
-        <section className="balance-card" aria-label="Ringkasan saldo">
-          <div className="balance-top"><h2>Total Saldo</h2><button className="privacy-toggle" aria-label={hidden ? 'Tampilkan nominal' : 'Sembunyikan nominal'} aria-pressed={hidden} onClick={toggleHidden}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />{hidden && <path d="m3 3 18 18" />}</svg><span>{hidden ? 'Tampilkan' : 'Sembunyikan'}</span></button></div>
-          <p key={`${data.balance}-${hidden}`} className="balance-number">{money(data.balance)}</p>
-          <div className="balance-actions"><button className="button-yellow" onClick={() => open('income')}>+ Tambah Saldo</button><button className="button-outline" onClick={() => open('transfer')}>Transfer ke Celengan</button></div>
-        </section>
-        <ExpenseEntry buttonRef={expenseRef} onClick={() => open('expense')} />
-        <BudgetCard userId={account.user.id} activities={data.activities} money={money}/>
-        <section className="summary" aria-label="Pemasukan dan pengeluaran">
-          <article><span className="stat-icon incoming">↓</span><div><h2>Pemasukan</h2><strong className="green">{money(data.income)}</strong><p>Bulan ini</p></div></article>
-          <article><span className="stat-icon outgoing">↑</span><div><h2>Pengeluaran</h2><strong className="red">{money(data.expense)}</strong><p>Bulan ini</p></div></article>
-        </section>
-        <section className="quick-section"><h2 className="eyebrow">RENCANAKAN TABUNGANMU</h2><div className="quick-actions savings-actions"><button onClick={() => open('transfer')}><span className="savings-action-icon" aria-hidden="true">↗</span><span>Isi Celengan<small>Pindahkan saldo ke tabungan</small></span></button><button onClick={() => open('goal')}><span className="savings-action-icon target-action-icon" aria-hidden="true">◎</span><span>Buat Target<small>Mulai tujuan tabunganmu</small></span></button></div></section>
-      </>}
-      {tab === 'Beranda' && <section className="activity-section">
-        <div className="section-heading"><h2>Aktivitas Terakhir</h2><button onClick={() => setTab('Riwayat')}>Lihat Semua</button></div>
-        <ActivityList activities={data.activities.slice(0, 3)} money={money} emptyMessage="Belum ada transaksi. Tambahkan saldo pertamamu." />
-      </section>}
-      {tab === 'Riwayat' && <History activities={data.activities} money={money} />}
+      {tab === 'Beranda' && <div className="home-layout">
+        <div className="home-primary">
+          <section className="balance-card" aria-label="Ringkasan saldo">
+            <div className="balance-top"><h2>Saldo tersedia</h2><button className="privacy-toggle" aria-label={hidden ? 'Tampilkan nominal' : 'Sembunyikan nominal'} aria-pressed={hidden} onClick={toggleHidden}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />{hidden && <path d="m3 3 18 18" />}</svg><span>{hidden ? 'Tampilkan' : 'Sembunyikan'}</span></button></div>
+            <p key={`${data.balance}-${hidden}`} className="balance-number">{money(data.balance)}</p>
+            <p className="balance-description">Uang di dompetmu, di luar celengan.</p>
+            <div className="balance-actions"><button className="button-yellow" onClick={() => open('income')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Tambah Saldo</span></button><button ref={expenseRef} className="button-outline" onClick={() => open('expense')}><ReceiptIcon size={22}/><span>Catat Pengeluaran</span></button></div>
+          </section>
+          <section className="summary" aria-label="Pemasukan dan pengeluaran bulan ini">
+            <article><span className="stat-icon incoming" aria-hidden="true">↓</span><div><h2>Pemasukan</h2><strong className="green">{money(data.income)}</strong><p>Bulan ini</p></div></article>
+            <article><span className="stat-icon outgoing" aria-hidden="true">↑</span><div><h2>Pengeluaran</h2><strong className="red">{money(data.expense)}</strong><p>Bulan ini</p></div></article>
+          </section>
+          <section className="activity-section"><div className="section-heading"><div><h2>Aktivitas terakhir</h2><p className="section-caption">Tiga catatan terbarumu.</p></div><button onClick={() => setTab('Riwayat')}>Lihat semua</button></div><ActivityList activities={data.activities.slice(0,3)} money={money} emptyMessage="Belum ada transaksi. Mulai dengan Tambah Saldo."/></section>
+        </div>
+        <div className="home-secondary">
+          <section className="goals-section"><div className="section-heading"><div><h2>Celenganmu</h2><p className="section-caption">Sedikit-sedikit menuju tujuan.</p></div><button onClick={() => setTab('Celengan')}>Lihat semua</button></div>{data.goals.slice(0,1).map(goal => <Goal goal={goal} money={money} key={goal.id}/>)}{!data.goals.length && <div className="goals-empty"><strong>Punya sesuatu yang ingin dibeli?</strong><p>Buat target, lalu sisihkan uangmu ke celengan.</p><button onClick={() => open('goal')}>Buat target pertama</button></div>}</section>
+          <BudgetCard userId={account.user.id} activities={data.activities} money={money}/>
+          <ExpenseSummary activities={data.activities} money={money}/>
+          <InstallApp compact/>
+        </div>
+      </div>}
+      {tab === 'Riwayat' && <History activities={data.activities} money={money}/>}
       {tab === 'Statistik' && <Statistics studentName={account.profile.display_name} currentBalance={data.balance} activities={data.activities} money={money} hidden={hidden} onToggleHidden={toggleHidden} onNotice={notify}/>}
-      {(tab === 'Beranda' || tab === 'Celengan') && <section className="goals-section">
-        <div className="section-heading"><h2>Target Tabunganku</h2><button onClick={() => tab === 'Beranda' ? setTab('Celengan') : open('goal')}>{tab === 'Beranda' ? 'Lihat Celengan' : '+ Tambah Target'}</button></div>
-        {(tab === 'Beranda' ? data.goals.slice(0, 1) : data.goals).map(goal => <Goal goal={goal} money={money} key={goal.id} />)}
-        {!data.goals.length && <p className="empty-state">Belum ada target tabungan. Yuk, buat target pertamamu!</p>}
-        {tab === 'Celengan' && <button className="full-button" onClick={() => open('transfer')}>Transfer ke Celengan</button>}
-      </section>}
-      {tab === 'Beranda' && <ExpenseSummary activities={data.activities} money={money} />}
-      {tab === 'Beranda' && <InstallApp compact />}
+      {tab === 'Celengan' && <section className="savings-page"><div className="savings-header"><p className="eyebrow">RUANG UNTUK IMPIANMU</p><h2>Celengan</h2><p>Pilih tujuan, sisihkan uang, lihat progresnya.</p><div className="savings-total"><span>Total tersimpan · {data.goals.length} target</span><strong>{money(data.goals.reduce((total,goal) => total + goal.saved,0))}</strong></div><div className="savings-controls"><button onClick={() => open('goal')}>+ Buat target</button><button disabled={!data.goals.length} onClick={() => open('transfer')}>Isi celengan</button></div></div><div className="goals-section">{data.goals.map(goal => <Goal key={goal.id} goal={goal} money={money}/>)}{!data.goals.length && <div className="goals-empty"><strong>Mulai dari satu tujuan.</strong><p>Buat target di atas. Setelah itu kamu bisa memindahkan sebagian saldo ke celengan.</p></div>}</div></section>}
       </>}
     </main>
     <nav className={`bottom-nav${account.profile.role === 'admin' ? ' admin-nav' : ''}`} inert={blocked ? true : undefined} aria-label="Navigasi utama">{['Beranda', 'Celengan', 'Riwayat', 'Statistik', ...(account.profile.role === 'admin' ? ['Admin'] : [])].map(name => <button key={name} className={tab === name ? 'active' : ''} aria-current={tab === name ? 'page' : undefined} onClick={() => setTab(name)}><NavIcon name={name}/><span>{name}</span></button>)}</nav>

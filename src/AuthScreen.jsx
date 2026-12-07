@@ -94,7 +94,7 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
         {['login', 'signup'].includes(mode) && <div className="resend-confirmation"><p>Belum menerima email atau tautan verifikasi bermasalah?</p><button type="button" disabled={busy || resending || remaining > 0 || !client} onClick={resendConfirmation}>{resending ? 'Mengirim email…' : remaining ? `Kirim ulang dalam ${remaining} detik` : 'Kirim ulang email verifikasi'}</button></div>}
         {mode === 'forgot' && <button type="button" className="cancel-button" disabled={busy} onClick={() => change('login')}>Kembali ke Masuk</button>}
       </form>
-      <p className="auth-footnote">Admin dan pengguna masuk melalui halaman yang sama. Akses mengikuti peran akun.</p>
+      <p className="auth-footnote">Catatan keuanganmu tersimpan di akunmu.</p>
     </section>
     <InstallApp compact />
     <p className="auth-tagline"><a href="/tentang.html">Kenali fitur SakuPintar</a></p>

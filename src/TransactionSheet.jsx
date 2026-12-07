@@ -47,9 +47,9 @@ export default function TransactionSheet({ type, saving, closing, balance, goals
     document.addEventListener('keydown', keyboard);
     return () => { document.removeEventListener('keydown', keyboard); previous?.focus(); };
   }, []);
-  const titles = { income: 'Tambah Saldo', expense: 'Catat Pengeluaran', goal: 'Buat Target Baru', transfer: 'Transfer ke Celengan' };
+  const titles = { income: 'Tambah Saldo', expense: 'Catat Pengeluaran', goal: 'Buat Target Baru', transfer: 'Isi Celengan' };
   const captions = { income: 'PEMASUKAN BARU', expense: 'PENGELUARAN BARU', goal: 'TARGET TABUNGAN BARU', transfer: 'ISI TABUNGAN' };
-  const buttons = { income: 'Simpan Pemasukan', expense: 'Simpan Pengeluaran', goal: 'Simpan Target', transfer: 'Simpan Transfer' };
+  const buttons = { income: 'Simpan Pemasukan', expense: 'Simpan Pengeluaran', goal: 'Simpan Target', transfer: 'Simpan ke Celengan' };
   return <div className={`modal-backdrop${closing ? ' is-closing' : ''}`} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={sheetRef} className={`modal sheet-${type}`} role="dialog" aria-modal="true" aria-labelledby="modal-title" tabIndex={-1}>
       <header className="sheet-heading">{type === 'expense' && <><span className="expense-sheet-icon"><ReceiptIcon size={24} /></span><button className="expense-sheet-close" type="button" aria-label="Tutup catat pengeluaran" disabled={saving || closing} onClick={onClose}>×</button></>}<p>{captions[type]}</p><h2 id="modal-title">{titles[type]}</h2>{type === 'expense' && <div className="expense-sheet-description">Catat uang yang baru dipakai. Setelah disimpan, saldo akan berkurang sesuai nominalnya.</div>}</header>
@@ -81,7 +81,7 @@ export default function TransactionSheet({ type, saving, closing, balance, goals
             <label>Nominal (Rp) *<MoneyInput name="amount" placeholder="Rp50.000" autoFocus tone="accent-blue" /></label>
             <label>Tanggal transfer *<input type="date" name="date" defaultValue={today()} required/></label>
             <label>Catatan (opsional)<textarea name="notes" maxLength={300} placeholder="Contoh: Menyisihkan sisa uang saku minggu ini"/></label>
-            <p className="form-hint">Saldo tersedia {rupiah(balance)}. Transfer memindahkan saldo ke target tabungan.</p>
+            <p className="form-hint">Saldo tersedia {rupiah(balance)}. Uang dipindahkan ke target tabungan, bukan dicatat sebagai pengeluaran.</p>
           </>}
           {error && <p className="error" role="alert">{error}</p>}
         </div>

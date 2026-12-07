@@ -24,6 +24,6 @@ export default function BudgetCard({ userId, activities, money }) {
       <p className="budget-status">{report.over ? `Melebihi batas ${money(report.over)}. Tinjau pengeluaran sebelum belanja lagi.` : report.percent >= 100 ? 'Batas bulan ini sudah terpakai.' : <>Sisa <strong>{money(report.remaining)}</strong> · {report.percent}% terpakai</>}</p>
       <div className="budget-daily"><span>Alokasi rata-rata tersisa<strong>{money(report.daily)} / hari</strong></span><span>{report.daysLeft} hari<br/>termasuk hari ini</span></div>
     </> : <p className="budget-intro">Tentukan batas bulanan agar kamu tahu kapan harus mengurangi belanja. Transfer celengan tidak dihitung sebagai pengeluaran.</p>}
-    <p className="budget-local">Batas berlaku setiap bulan, tersimpan untuk akunmu di perangkat ini. Alokasi harian bukan saldo dompet.</p>
+    <details className="budget-info"><summary>Tentang batas pengeluaran</summary><p>Batas berlaku setiap bulan dan tersimpan untuk akunmu di perangkat ini. Alokasi harian adalah panduan dari sisa anggaran, bukan saldo dompet.</p></details>
   </section><SpendingCoach activities={activities} limit={limit} userId={userId} money={money}/></>;
 }
