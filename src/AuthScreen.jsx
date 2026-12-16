@@ -29,8 +29,7 @@ export default function AuthScreen({ recovery = false, onRecovered }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Isi alamat email akunmu terlebih dahulu.'); return; }
     setResending(true); setError(''); setMessage('');
     try {
-      const { error } = await api.forgotPassword(email.trim());
-      if (error) { showAuthError(error); return; }
+      await api.forgotPassword(email.trim());
       setMessage('Jika akun masih perlu diverifikasi, email baru akan dikirim. Gunakan tautan terbaru dan periksa folder spam.');
       pauseEmail();
     } catch { setError('Email belum berhasil dikirim. Periksa koneksi dan coba lagi.'); }
@@ -58,17 +57,17 @@ export default function AuthScreen({ recovery = false, onRecovered }) {
       if (mode === 'login') result = await api.login(email, password);
       if (mode === 'signup') {
         result = await api.register(email, password, String(form.get('name')).trim());
-        if (!result.error && !result.data.session) { setMessage('Periksa emailmu untuk konfirmasi akun, lalu kembali ke halaman Masuk. Tidak perlu menekan Buat Akun lagi.'); pauseEmail(); }
+        if (result) { setMessage('Akun berhasil dibuat. Silakan masuk.'); pauseEmail(); }
       }
       if (mode === 'forgot') {
         result = await api.forgotPassword(email);
-        if (!result.error) { setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.'); pauseEmail(); }
+        if (result) { setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.'); pauseEmail(); }
       }
       if (mode === 'reset') {
-        result = await api.changePassword('', password);
-        if (!result.error) { setMessage('Password berhasil diubah.'); onRecovered(); }
+        result = await api.changePassword({ current: '', password });
+        if (result) { setMessage('Password berhasil diubah.'); onRecovered(); }
       }
-      if (result.error) showAuthError(result.error);
+      if (!result) showAuthError(new Error('Permintaan gagal.'));
     } catch { setError('Tidak dapat terhubung. Periksa koneksi internetmu.'); }
     finally { setBusy(false); }
   }
