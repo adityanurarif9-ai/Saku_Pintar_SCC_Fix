@@ -4,7 +4,10 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
+    "dev": "concurrently -k \"node backend/src/server.js\" \"vite --host 127.0.0.1\"",
+    "dev:backend": "node backend/src/server.js",
+    "db:migrate": "node backend/src/database/migrate.js",
+    "db:status": "node -e \"import('./backend/src/db.js').then(async ({pool})=>{console.log((await pool.query('select current_database()')).rows[0]);await pool.end()})\"",
     "build": "vite build && node scripts/build-sw.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test:db": "node tests/auth-wallet.mjs && node tests/account-db.mjs && node tests/maintenance-db.mjs",
@@ -16,10 +19,22 @@
     "test:auth": "node --test tests/auth-limits.mjs tests/auth-redirect.mjs tests/read-timeout.mjs"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.118.0",
+    "bcryptjs": "^3.0.3",
+    "concurrently": "^10.1.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
     "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.11",

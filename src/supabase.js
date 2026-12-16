@@ -1,18 +1,14 @@
-import { createClient } from '@supabase/supabase-js';
 import { confirmationError } from './auth-urls';
-
-// Capture callback failures before the SDK clears authentication URL fragments.
+import { api } from './api';
 export const authLinkIssue = typeof window === 'undefined' ? '' : confirmationError(window.location.href);
-
-const url = import.meta.env.VITE_SUPABASE_URL?.trim();
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
-let client = null;
-try {
-  if (url?.startsWith('https://') && key) {
-    client = createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-  }
-} catch { /* Invalid configuration is shown on the sign-in page, without leaking keys. */ }
-export const supabase = client;
-export const authConfigured = Boolean(client);
-
-export { authMessage } from './auth-errors';
+export const authConfigured = true;
+export const authMessage = error => error?.message || 'Permintaan autentikasi gagal.';
+export const supabase = {
+  auth: {
+    getSession: async () => { try { const user = await api.me(); return { data: { session: { user } }, error: null }; } catch { return { data: { session: null }, error: null }; } },
+    signInWithPassword: async ({ email, password }) => { try { return { data: { session: { user: await api.login(email, password) } }, error: null }; } catch (error) { return { data: {}, error }; } },
+    signUp: async ({ email, password, options }) => { try { return { data: { user: await api.register(email, password, options?.data?.display_name) }, error: null }; } catch (error) { return { data: {}, error }; } },
+    signOut: async () => { try { await api.logout(); return { error: null }; } catch (error) { return { error }; } },
+  },
+  rpc: async (name, args) => { try { if (name === 'admin_members') return { data: await api.adminMembers(), error: null }; if (name === 'app_runtime_status') return { data: await api.runtimeStatus(), error: null }; return { data: null, error: new Error('Endpoint tidak tersedia.') }; } catch (error) { return { data: null, error }; } },
+};

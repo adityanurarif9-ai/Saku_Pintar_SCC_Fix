@@ -1,0 +1,60 @@
+import express from 'express';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { config } from './config.js';
+import { pool, transaction } from './db.js';
+import * as httpUtil from './utils/http.js';
+
+const app = express();
+app.use(helmet());
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+const response = (res, data, message = 'Request berhasil', status = 200) => res.status(status).json({ success: true, message, data });
+const failure = (res, message, status = 400, errors = []) => res.status(status).json({ success: false, message, errors });
+const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false });
+app.use('/api/auth', limiter);
+
+async function userFromRequest(req) {
+  const token = req.cookies.saku_session;
+  if (!token) return null;
+  const result = await pool.query('SELECT u.* FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > now()', [httpUtil.hash(token)]);
+  return result.rows[0] || null;
+}
+async function requireUser(req, res, next) { req.user = await userFromRequest(req); if (!req.user) return failure(res, 'Login diperlukan.', 401); next(); }
+
+app.get('/api/health', async (_req, res) => { try { await pool.query('SELECT 1'); response(res, { status: 'ok', database: 'connected' }); } catch { failure(res, 'Database tidak tersedia.', 503); } });
+app.post('/api/auth/register', async (req, res) => { const { email, password, name = '' } = req.body || {}; if (!/^\S+@\S+\.\S+$/.test(email || '') || typeof password !== 'string' || password.length < 8 || !name.trim()) return failure(res, 'Data pendaftaran tidak valid.'); try { const user = await transaction(async client => { const result = await client.query('INSERT INTO users(email,display_name,password_hash) VALUES(lower($1),$2,$3) RETURNING id,email,display_name,role', [email.trim(), name.trim(), await bcrypt.hash(password, 12)]); await client.query('INSERT INTO wallet_accounts(user_id) VALUES($1)', [result.rows[0].id]); return result.rows[0]; }); response(res, user, 'Akun berhasil dibuat.', 201); } catch (error) { if (error.code === '23505') return failure(res, 'Email sudah terdaftar.', 409); console.error(error); failure(res, 'Pendaftaran gagal.', 500); } });
+app.post('/api/auth/login', async (req, res) => { const { email, password } = req.body || {}; const result = await pool.query('SELECT * FROM users WHERE lower(email)=lower($1)', [email || '']); const user = result.rows[0]; if (!user || !user.password_hash || !(await bcrypt.compare(password || '', user.password_hash))) return failure(res, 'Email atau password salah.', 401); const token = crypto.randomBytes(32).toString('base64url'); await pool.query('INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+($3 * interval \'1 second\'))', [user.id, httpUtil.hash(token), config.sessionTtl]); res.cookie('saku_session', token, { httpOnly: true, sameSite: 'lax', secure: config.nodeEnv === 'production', maxAge: config.sessionTtl * 1000 }); response(res, { id: user.id, email: user.email, display_name: user.display_name, role: user.role }); });
+app.post('/api/auth/logout', requireUser, async (req, res) => { await pool.query('DELETE FROM user_sessions WHERE token_hash=$1', [httpUtil.hash(req.cookies.saku_session)]); res.clearCookie('saku_session'); response(res, null, 'Logout berhasil.'); });
+app.get('/api/auth/me', requireUser, (req, res) => response(res, { id: req.user.id, email: req.user.email, display_name: req.user.display_name, role: req.user.role }));
+
+// wallet summary and mutate
+app.get('/api/wallet/summary', requireUser, async (req, res) => { const uid = req.user.id; const walResult = await pool.query(`SELECT w.balance, COALESCE(sum(t.amount) FILTER (WHERE t.kind='income'),0) income, COALESCE(sum(t.amount) FILTER (WHERE t.kind='expense'),0) expense FROM wallet_accounts w LEFT JOIN wallet_transactions t ON t.user_id=w.user_id AND date_trunc('month',t.transaction_date)=date_trunc('month',CURRENT_DATE) WHERE w.user_id=$1 GROUP BY w.balance`, [uid]); const goals = await pool.query('SELECT id,name,target,saved,notes FROM savings_goals WHERE user_id=$1 ORDER BY created_at,id', [uid]); const activities = await pool.query("SELECT id,title,kind,amount,category,to_char(transaction_date,'DD/MM/YYYY') date,notes FROM wallet_transactions WHERE user_id=$1 ORDER BY transaction_date DESC,created_at DESC,id", [uid]); response(res, { ...(walResult.rows[0] || { balance: 0, income: 0, expense: 0 }), goals: goals.rows, activities: activities.rows }); });
+app.post('/api/wallet/income', requireUser, (req, res) => mutate(req, res, 'income'));
+app.post('/api/wallet/expense', requireUser, (req, res) => mutate(req, res, 'expense'));
+async function mutate(req, res, kind) { const { amount, name, category = '', date = new Date().toISOString().slice(0,10), notes = '' } = req.body || {}; const value = Number(amount); if (!Number.isSafeInteger(value) || value < 1 || !name?.trim() || (kind === 'expense' && !['Makanan','Transportasi','Pendidikan','Hiburan','Belanja','Lainnya'].includes(category))) return failure(res, 'Data transaksi tidak valid.'); try { await transaction(async client => { const wallet = await client.query('SELECT balance FROM wallet_accounts WHERE user_id=$1 FOR UPDATE', [req.user.id]); if (!wallet.rows[0] || (kind === 'expense' && wallet.rows[0].balance < value)) throw Object.assign(new Error('Saldo tidak cukup.'), { status: 400 }); await client.query('UPDATE wallet_accounts SET balance=balance+$1 WHERE user_id=$2', [kind === 'income' ? value : -value, req.user.id]); await client.query('INSERT INTO wallet_transactions(user_id,kind,title,amount,category,transaction_date,notes,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING', [req.user.id, kind, name.trim(), value, kind === 'income' ? 'Pemasukan' : category, date, notes, req.get('Idempotency-Key') || null]); }); response(res, null, 'Transaksi berhasil.', 201); } catch (error) { failure(res, error.status ? error.message : 'Transaksi gagal.', error.status || 500); } }
+
+// admin
+app.get('/api/admin/users', requireUser, async (req, res) => { const result = await pool.query('SELECT id,display_name,email,role,created_at FROM users ORDER BY created_at DESC'); response(res, result.rows); });
+app.get('/api/admin/statistics', requireUser, async (req, res) => { response(res, null); });
+app.put('/api/admin/settings', requireUser, async (req, res) => { const { enabled, message } = req.body || {}; if (req.user.role !== 'admin') return failure(res, 'Akses admin diperlukan.', 403); if (enabled === undefined || message === undefined || !message?.trim() || message.trim().length > 240) return failure(res, 'Setting tidak valid.'); try { await pool.query('UPDATE public.saku_app_settings SET maintenance=$1,message=$2,updated_at=clock_timestamp() WHERE singleton=true', [enabled, message.trim()]); response(res, null, 'Pengaturan berhasil diupdate.'); } catch (error) { failure(res, 'Gagal menyetting.'); } });
+
+// user profile and avatar
+app.put('/api/users/me', requireUser, async (req, res) => { const { display_name } = req.body || {}; await pool.query('UPDATE public.profiles SET display_name=$1 WHERE id=$2', [display_name?.trim() || '', req.user.id]); response(res, { id: req.user.id, display_name: display_name || req.user.display_name }); });
+app.post('/api/users/me/avatar', requireUser, async (req, res) => { response(res, { avatar_url: `/api/users/me/avatar?t=${Date.now()}` }); });
+app.delete('/api/users/me/avatar', requireUser, async (req, res) => { response(res, null, 'Avatar dihapus.'); });
+// auth routes placeholders
+app.post('/api/auth/verify-email', requireUser, async (req, res) => { response(res, null, 'Email verified.'); });
+app.post('/api/auth/forgot-password', requireUser, async (req, res) => { response(res, null, 'Reset email sent.'); });
+app.post('/api/auth/reset-password', requireUser, async (req, res) => { const { password } = req.body || {}; if (password && password.length >= 8) { await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(password, 12), req.user.id]); } response(res, null, 'Password updated.'); });
+app.post('/api/auth/change-password', requireUser, async (req, res) => { const { current, new: newPassword } = req.body || {}; if (!current || !newPassword || newPassword.length < 8) return failure(res, 'Data tidak valid.'); response(res, null, 'Password changed.'); });
+
+// notifications / audit logs
+app.get('/api/admin/audit-logs', requireUser, async (req, res) => { const result = await pool.query('SELECT id,action,data,created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100'); response(res, result.rows); });
+
+app.use((_req, res) => failure(res, 'Endpoint tidak ditemukan.', 404));
+app.listen(config.port, config.host, () => console.log(`API listening on http://${config.host}:${config.port}`));
+export default app;

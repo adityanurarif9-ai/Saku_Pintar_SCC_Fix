@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import AuthScreen from './AuthScreen';
-import { supabase, authConfigured, authLinkIssue } from './supabase';
+import { api } from './api';
+import { authConfigured, authLinkIssue } from './supabase';
 import LoadingScreen from './Loading';
 import { avatarUrl as loadAvatarUrl } from './account-api';
 import MaintenanceScreen from './Maintenance';
@@ -17,32 +18,15 @@ export default function AuthGate({ children, runtime }) {
   const [avatarUrl, setAvatarUrl] = useState('');
   const [adminEntry, setAdminEntry] = useState(false);
   useEffect(() => {
-    if (!supabase) return;
-    let active = true, authEvent = false;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, next) => {
-      authEvent = true;
-      if (!active) return;
-      setSession(next); setChecking(false); setProblem('');
-      if (event === 'PASSWORD_RECOVERY') setRecovery(true);
-      if (event === 'SIGNED_OUT') { setRecovery(false); setProfile(null); }
-    });
-    readWithTimeout(() => supabase.auth.getSession()).then(({ data, error }) => {
-      if (!active || authEvent) return;
-      if (error && !authLinkIssue) setProblem('Sesi belum bisa diperiksa. Coba muat ulang.');
-      else setSession(data.session);
-      setChecking(false);
-    }).catch(() => { if (active && !authEvent) { setProblem('Tidak dapat memeriksa sesi. Periksa koneksi internet lalu coba lagi.'); setChecking(false); } });
-    return () => { active = false; subscription.unsubscribe(); };
+    let active = true;
+    api.me().then(user => { if (active) setSession({ user }); }).catch(() => {}).finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
   }, []);
   useEffect(() => {
     setProfile(current => current?.id === session?.user.id ? current : null);
     if (!session) return;
     let active = true;
-    readWithTimeout(signal => supabase.from('profiles').select('*').eq('id', session.user.id).single().abortSignal(signal)).then(({ data, error }) => {
-      if (!active) return;
-      if (error || !data || !['admin', 'user'].includes(data.role)) setProblem('Profil belum dapat dimuat. Periksa koneksi atau minta pengelola menyelesaikan konfigurasi database.');
-      else { setProfile(data); setProblem(''); }
-    }).catch(() => { if (active) setProblem('Profil gagal dimuat. Periksa koneksi internet.'); });
+    Promise.resolve({ ...session.user, display_name: session.user.display_name || '' }).then(data => { if (!active) return; if (data && ['admin', 'user'].includes(data.role)) { setProfile(data); setProblem(''); } else setProblem('Profil belum dapat dimuat.'); }).catch(() => { if (active) setProblem('Profil gagal dimuat.'); });
     return () => { active = false; };
   }, [session?.user.id, session?.access_token, attempt]);
   useEffect(() => {
@@ -62,8 +46,7 @@ export default function AuthGate({ children, runtime }) {
     setProfile(current=>current?.id===next.id?next:current);
   }
   async function signOut() {
-    const { error } = await supabase.auth.signOut({ scope: 'local' });
-    if (error) throw error;
+    await api.logout();
     setProfile(null); setSession(null); setRecovery(false);
   }
   if (problem && !recovery) return <div className="app-shell auth-shell"><main className="auth-main"><section className="auth-card"><h1>Belum terhubung</h1><p className="auth-error" role="alert">{problem}</p><button className="full-button" onClick={() => { setProblem(''); if (session) setAttempt(value => value + 1); else window.location.reload(); }}>Coba Lagi</button>{session && <button className="cancel-button" onClick={() => signOut().catch(() => setProblem('Keluar belum berhasil. Coba lagi.'))}>Keluar</button>}</section></main></div>;
