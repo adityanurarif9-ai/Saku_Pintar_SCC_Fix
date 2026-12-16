@@ -6,3 +6,8 @@ dist/
 !.env.example
 
 .local-data/
+backups/
+output/
+*PRIVATE*
+*.dump
+*.zip

@@ -33,7 +33,7 @@ function finish(sheet) {
 }
 
 export async function buildStatisticsWorkbook(activities, month, options = {}) {
-  const { default: ExcelJS } = await import('exceljs');
+  const { default: ExcelJS } = await import('exceljs/dist/exceljs.min.js');
   const report = schoolReport(activities, month, options);
   const workbook = new ExcelJS.Workbook(); workbook.creator = 'SakuPintar';
   workbook.calcProperties.fullCalcOnLoad = true;

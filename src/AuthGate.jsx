@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import AuthScreen from './AuthScreen';
-import { supabase, authConfigured, authLinkIssue } from './supabase';
+import { apiClient, authConfigured, authLinkIssue } from './api-client';
+import EmailConfirmation from './EmailConfirmation';
+import { emailLink } from './api-client';
 import LoadingScreen from './Loading';
 import { avatarUrl as loadAvatarUrl } from './account-api';
 import MaintenanceScreen from './Maintenance';
@@ -17,16 +19,16 @@ export default function AuthGate({ children, runtime }) {
   const [avatarUrl, setAvatarUrl] = useState('');
   const [adminEntry, setAdminEntry] = useState(false);
   useEffect(() => {
-    if (!supabase) return;
+    if (!apiClient) return;
     let active = true, authEvent = false;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, next) => {
+    const { data: { subscription } } = apiClient.auth.onAuthStateChange((event, next) => {
       authEvent = true;
       if (!active) return;
       setSession(next); setChecking(false); setProblem('');
       if (event === 'PASSWORD_RECOVERY') setRecovery(true);
       if (event === 'SIGNED_OUT') { setRecovery(false); setProfile(null); }
     });
-    readWithTimeout(() => supabase.auth.getSession()).then(({ data, error }) => {
+    readWithTimeout(() => apiClient.auth.getSession()).then(({ data, error }) => {
       if (!active || authEvent) return;
       if (error && !authLinkIssue) setProblem('Sesi belum bisa diperiksa. Coba muat ulang.');
       else setSession(data.session);
@@ -38,7 +40,7 @@ export default function AuthGate({ children, runtime }) {
     setProfile(current => current?.id === session?.user.id ? current : null);
     if (!session) return;
     let active = true;
-    readWithTimeout(signal => supabase.from('profiles').select('*').eq('id', session.user.id).single().abortSignal(signal)).then(({ data, error }) => {
+    readWithTimeout(signal => apiClient.profile(signal)).then(({ data, error }) => {
       if (!active) return;
       if (error || !data || !['admin', 'user'].includes(data.role)) setProblem('Profil belum dapat dimuat. Periksa koneksi atau minta pengelola menyelesaikan konfigurasi database.');
       else { setProfile(data); setProblem(''); }
@@ -62,10 +64,11 @@ export default function AuthGate({ children, runtime }) {
     setProfile(current=>current?.id===next.id?next:current);
   }
   async function signOut() {
-    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    const { error } = await apiClient.auth.signOut({ scope: 'local' });
     if (error) throw error;
     setProfile(null); setSession(null); setRecovery(false);
   }
+  if (emailLink.token && ['verify','email_old','email_new'].includes(emailLink.action)) return <EmailConfirmation/>;
   if (problem && !recovery) return <div className="app-shell auth-shell"><main className="auth-main"><section className="auth-card"><h1>Belum terhubung</h1><p className="auth-error" role="alert">{problem}</p><button className="full-button" onClick={() => { setProblem(''); if (session) setAttempt(value => value + 1); else window.location.reload(); }}>Coba Lagi</button>{session && <button className="cancel-button" onClick={() => signOut().catch(() => setProblem('Keluar belum berhasil. Coba lagi.'))}>Keluar</button>}</section></main></div>;
   if (recovery) return <AuthScreen key="reset" recovery onRecovered={() => setRecovery(false)} />;
   if ((runtime && !runtime.checked) || checking || (session && (!profile || profile.id !== session.user.id))) return <LoadingScreen label={checking ? 'Memeriksa sesi akunmu…' : 'Menyiapkan profil dan dompetmu…'} />;

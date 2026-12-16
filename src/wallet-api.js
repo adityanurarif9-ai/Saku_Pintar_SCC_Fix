@@ -1,8 +1,8 @@
-import { supabase } from './supabase';
+import { apiClient } from './api-client';
 import { readWithTimeout } from './read-timeout';
 export const emptyWallet = { balance: 0, income: 0, expense: 0, goals: [], activities: [] };
 export async function loadWallet() {
-  const { data, error } = await readWithTimeout(signal => supabase.rpc('wallet_snapshot').abortSignal(signal));
+  const { data, error } = await readWithTimeout(signal => apiClient.rpc('wallet_snapshot').abortSignal(signal));
   if (error) throw error;
   return data;
 }
@@ -10,7 +10,7 @@ export async function submitWallet(type, form) {
   const money = value => Number(String(value || '').replace(/[^0-9]/g, ''));
   const date = new Date();
   const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  const { data, error } = await supabase.rpc('wallet_mutate', {
+  const { data, error } = await apiClient.rpc('wallet_mutate', {
     p_kind: type, p_amount: money(form.get('amount')),
     p_name: String(form.get('name') || '').trim(),
     p_category: String(form.get('category') || ''),

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { supabase } from './supabase';
+import { apiClient } from './api-client';
 import { MaintenanceControl } from './Maintenance';
 
 export default function AdminPanel({ runtime }) {
@@ -12,7 +12,7 @@ export default function AdminPanel({ runtime }) {
     let active = true;
     setLoading(true); setError('');
     // Database checks the admin role again, even if frontend state is modified.
-    supabase.rpc('admin_members').then(({ data, error }) => {
+    apiClient.rpc('admin_members').then(({ data, error }) => {
       if (!active) return;
       if (error) setError('Daftar pengguna belum bisa dimuat. Periksa koneksi dan akses admin.');
       else setMembers(data || []);
