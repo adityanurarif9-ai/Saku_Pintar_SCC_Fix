@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { supabase } from './supabase';
 import { MaintenanceControl } from './Maintenance';
+import { api } from './api';
 
 export default function AdminPanel({ runtime }) {
   const [members, setMembers] = useState([]);
@@ -11,12 +11,9 @@ export default function AdminPanel({ runtime }) {
   useEffect(() => {
     let active = true;
     setLoading(true); setError('');
-    // Database checks the admin role again, even if frontend state is modified.
-    supabase.rpc('admin_members').then(({ data, error }) => {
-      if (!active) return;
-      if (error) setError('Daftar pengguna belum bisa dimuat. Periksa koneksi dan akses admin.');
-      else setMembers(data || []);
-    }).catch(() => { if (active) setError('Tidak dapat menghubungi server.'); }).finally(() => { if (active) setLoading(false); });
+    api.adminMembers().then(data => {
+      if (active) setMembers(data || []);
+    }).catch(() => { if (active) setError('Daftar pengguna belum bisa dimuat. Periksa koneksi dan akses admin.'); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [attempt]);
   const visible = members.filter(member => `${member.display_name} ${member.email}`.toLowerCase().includes(query.toLowerCase()));

@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { supabase } from './supabase';
+import { api } from './api';
 import { OPEN_STATUS, parseRuntimeStatus } from './runtime-utils';
 
 const runtimeApi = {
   async load(signal) {
-    if (!supabase) return OPEN_STATUS;
-    const { data, error } = await supabase.rpc('app_runtime_status').abortSignal(signal);
-    if (error) throw error;
-    return parseRuntimeStatus(data);
+    return parseRuntimeStatus(await api.runtimeStatus());
   },
   async update(enabled, message) {
-    const { data, error } = await supabase.rpc('set_app_maintenance', { p_enabled: enabled, p_message: message });
-    if (error) throw error;
-    return parseRuntimeStatus(data);
+    return parseRuntimeStatus(await api.setMaintenance(enabled, message));
   },
 };
 export default function useRuntimeStatus(api = runtimeApi) {
@@ -27,7 +22,7 @@ export default function useRuntimeStatus(api = runtimeApi) {
     request.current = controller; setRefreshing(true);
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const next = parseRuntimeStatus(await api.load(controller.signal));
+      const next = await api.load(controller.signal);
       if (mounted.current && revision === sequence.current) { setStatus(next); setError(''); }
     } catch {
       if (mounted.current && revision === sequence.current) setError('Status aplikasi belum bisa diperbarui. Periksa koneksi dan coba lagi.');
@@ -48,7 +43,7 @@ export default function useRuntimeStatus(api = runtimeApi) {
     updating.current = true; request.current?.abort();
     const revision = ++sequence.current;
     try {
-      const next = parseRuntimeStatus(await api.update(enabled, message));
+      const next = await api.update(enabled, message);
       if (mounted.current && revision === sequence.current) { setStatus(next); setChecked(true); setError(''); }
       return next;
     } finally { updating.current = false; if (mounted.current) setRefreshing(false); }

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import AuthScreen from './AuthScreen';
 import { api } from './api';
-import { authConfigured, authLinkIssue } from './supabase';
 import LoadingScreen from './Loading';
 import { avatarUrl as loadAvatarUrl } from './account-api';
 import MaintenanceScreen from './Maintenance';
@@ -10,7 +9,7 @@ import { readWithTimeout } from './read-timeout';
 
 export default function AuthGate({ children, runtime }) {
   const [session, setSession] = useState(null);
-  const [checking, setChecking] = useState(authConfigured);
+  const [checking, setChecking] = useState(true);
   const [profile, setProfile] = useState(null);
   const [problem, setProblem] = useState('');
   const [recovery, setRecovery] = useState(false);
@@ -28,7 +27,7 @@ export default function AuthGate({ children, runtime }) {
     let active = true;
     Promise.resolve({ ...session.user, display_name: session.user.display_name || '' }).then(data => { if (!active) return; if (data && ['admin', 'user'].includes(data.role)) { setProfile(data); setProblem(''); } else setProblem('Profil belum dapat dimuat.'); }).catch(() => { if (active) setProblem('Profil gagal dimuat.'); });
     return () => { active = false; };
-  }, [session?.user.id, session?.access_token, attempt]);
+  }, [session?.user.id]);
   useEffect(() => {
     let active=true;
     setAvatarUrl('');

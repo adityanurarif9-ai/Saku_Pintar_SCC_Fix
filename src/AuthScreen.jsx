@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { supabase, authMessage, authLinkIssue } from './supabase';
+import { api } from './api';
+import { authMessage } from './auth-errors';
+import { confirmationError } from './auth-urls';
 import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
-import { authRedirectUrl } from './auth-urls';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, onRecovered, adminAccess = false, onBackToMaintenance, client = supabase }) {
+export default function AuthScreen({ recovery = false, onRecovered }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
-  const [error, setError] = useState(authLinkIssue);
+  const [error, setError] = useState(() => typeof window === 'undefined' ? '' : confirmationError(window.location.href));
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
   const [resending, setResending] = useState(false);
@@ -24,11 +25,11 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
     tick(); const timer = setInterval(tick, 1000); return () => clearInterval(timer);
   }, [resendUntil]);
   async function resendConfirmation() {
-    if (busy || resending || remaining || !client) return;
+    if (busy || resending || remaining || !api) return;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Isi alamat email akunmu terlebih dahulu.'); return; }
     setResending(true); setError(''); setMessage('');
     try {
-      const { error } = await client.auth.resend({ type: 'signup', email: email.trim(), options: { emailRedirectTo: authRedirectUrl() } });
+      const { error } = await api.forgotPassword(email.trim());
       if (error) { showAuthError(error); return; }
       setMessage('Jika akun masih perlu diverifikasi, email baru akan dikirim. Gunakan tautan terbaru dan periksa folder spam.');
       pauseEmail();
@@ -44,7 +45,7 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
   function change(next) { setMode(next); setError(''); setMessage(''); setVisible(false); }
   async function submit(event) {
     event.preventDefault();
-    if (busy || resending || !client || (emailAction && remaining > 0)) return;
+    if (busy || resending || !api || (emailAction && remaining > 0)) return;
     const form = new FormData(event.currentTarget);
     const email = String(form.get('email') || '').trim();
     const password = String(form.get('password') || '');
@@ -52,19 +53,19 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
     if ((mode === 'signup' || mode === 'reset') && password !== form.get('confirm')) return setError('Konfirmasi password belum sama.');
     setBusy(true); setError(''); setMessage('');
     try {
-      const redirect = authRedirectUrl();
+      const redirect = typeof window !== 'undefined' ? window.location.origin : '';
       let result;
-      if (mode === 'login') result = await client.auth.signInWithPassword({ email, password });
+      if (mode === 'login') result = await api.login(email, password);
       if (mode === 'signup') {
-        result = await client.auth.signUp({ email, password, options: { emailRedirectTo: redirect, data: { display_name: String(form.get('name')).trim() } } });
+        result = await api.register(email, password, String(form.get('name')).trim());
         if (!result.error && !result.data.session) { setMessage('Periksa emailmu untuk konfirmasi akun, lalu kembali ke halaman Masuk. Tidak perlu menekan Buat Akun lagi.'); pauseEmail(); }
       }
       if (mode === 'forgot') {
-        result = await client.auth.resetPasswordForEmail(email, { redirectTo: redirect });
+        result = await api.forgotPassword(email);
         if (!result.error) { setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.'); pauseEmail(); }
       }
       if (mode === 'reset') {
-        result = await client.auth.updateUser({ password });
+        result = await api.changePassword('', password);
         if (!result.error) { setMessage('Password berhasil diubah.'); onRecovered(); }
       }
       if (result.error) showAuthError(result.error);
@@ -77,7 +78,6 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
     <div className="auth-intro"><span className="auth-eyebrow">UANG SAKU TERATUR, MIMPI MAKIN DEKAT</span><h1>{titles[mode]}</h1><p>{captions[mode]}</p></div>
     <section className="auth-card">
       {!recovery && !adminAccess && <div className="auth-tabs" aria-label="Pilihan akun"><button type="button" aria-pressed={mode === 'login'} className={mode === 'login' ? 'selected' : ''} disabled={busy || resending} onClick={() => change('login')}>Masuk</button><button type="button" aria-pressed={mode === 'signup'} className={mode === 'signup' ? 'selected' : ''} disabled={busy || resending} onClick={() => change('signup')}>Daftar</button></div>}
-      {!client && <p className="setup-note" role="status">Login belum diaktifkan oleh pengelola. Konfigurasi Supabase diperlukan sebelum akun bisa digunakan.</p>}
       <form key={mode} onSubmit={submit} aria-busy={busy}>
         {mode === 'signup' && <label>Nama lengkap<input name="name" placeholder="Nama kamu" maxLength={60} autoComplete="name" required /></label>}
         {mode !== 'reset' && <label>Email<input name="email" type="email" placeholder="nama@email.com" autoComplete="email" maxLength={254} required value={email} onChange={event => setEmail(event.target.value)} /></label>}
@@ -88,10 +88,10 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
         {mode === 'login' && <button className="forgot-link" type="button" disabled={busy} onClick={() => change('forgot')}>Lupa password?</button>}
         {error && <p role="alert" className="auth-error">{error}</p>}
         {message && <p role="status" className="auth-message">{message}</p>}
-        <button className="full-button auth-submit" type="submit" disabled={busy || resending || !client || (emailAction && remaining > 0)}>{busy ? <BusyLabel>Memproses…</BusyLabel> : emailAction && remaining > 0 ? `Pengiriman dijeda ${remaining} detik` : mode === 'login' ? 'Masuk ke SakuPintar' : mode === 'signup' ? 'Buat Akun' : mode === 'forgot' ? 'Kirim Tautan Pemulihan' : 'Simpan Password Baru'}</button>
+        <button className="full-button auth-submit" type="submit" disabled={busy || resending || !api || (emailAction && remaining > 0)}>{busy ? <BusyLabel>Memproses…</BusyLabel> : emailAction && remaining > 0 ? `Pengiriman dijeda ${remaining} detik` : mode === 'login' ? 'Masuk ke SakuPintar' : mode === 'signup' ? 'Buat Akun' : mode === 'forgot' ? 'Kirim Tautan Pemulihan' : 'Simpan Password Baru'}</button>
         {emailAction && remaining > 0 && <p className="auth-footnote">Jeda ini mencegah pengiriman berulang. Batas layanan email dapat berlangsung lebih lama.</p>}
         {mode === 'signup' && (message || error) && <button className="forgot-link" type="button" disabled={busy || resending} onClick={() => change('login')}>Sudah punya akun? Masuk di sini</button>}
-        {['login', 'signup'].includes(mode) && <div className="resend-confirmation"><p>Belum menerima email atau tautan verifikasi bermasalah?</p><button type="button" disabled={busy || resending || remaining > 0 || !client} onClick={resendConfirmation}>{resending ? 'Mengirim email…' : remaining ? `Kirim ulang dalam ${remaining} detik` : 'Kirim ulang email verifikasi'}</button></div>}
+        {['login', 'signup'].includes(mode) && <div className="resend-confirmation"><p>Belum menerima email atau tautan verifikasi bermasalah?</p><button type="button" disabled={busy || resending || remaining > 0 || !api} onClick={resendConfirmation}>{resending ? 'Mengirim email…' : remaining ? `Kirim ulang dalam ${remaining} detik` : 'Kirim ulang email verifikasi'}</button></div>}
         {mode === 'forgot' && <button type="button" className="cancel-button" disabled={busy} onClick={() => change('login')}>Kembali ke Masuk</button>}
       </form>
       <p className="auth-footnote">Catatan keuanganmu tersimpan di akunmu.</p>
