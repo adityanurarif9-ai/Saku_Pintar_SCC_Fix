@@ -6,7 +6,7 @@ import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, onRecovered, adminAccess = false, onBackToMaintenance }) {
+export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, adminAccess = false, onBackToMaintenance }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -29,7 +29,7 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Isi alamat email akunmu terlebih dahulu.'); return; }
     setResending(true); setError(''); setMessage('');
     try {
-      await api.forgotPassword(email.trim());
+      await api.resendVerification(email.trim());
       setMessage('Jika akun masih perlu diverifikasi, email baru akan dikirim. Gunakan tautan terbaru dan periksa folder spam.');
       pauseEmail();
     } catch { setError('Email belum berhasil dikirim. Periksa koneksi dan coba lagi.'); }
@@ -57,18 +57,18 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
       if (mode === 'login') result = await api.login(email, password);
       if (mode === 'signup') {
         result = await api.register(email, password, String(form.get('name')).trim());
-        if (result) { setMessage('Akun berhasil dibuat. Silakan masuk.'); pauseEmail(); }
+        if (result) { setMessage('Akun berhasil dibuat. Kami sudah mengirim tautan verifikasi ke emailmu. Buka tautan itu sebelum masuk, dan periksa folder spam.'); pauseEmail(); }
       }
       if (mode === 'forgot') {
         result = await api.forgotPassword(email);
         if (result) { setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.'); pauseEmail(); }
       }
       if (mode === 'reset') {
-        result = await api.resetPassword(password, new URLSearchParams(window.location.search).get('token'));
+        result = await api.resetPassword(password, resetToken || new URLSearchParams(window.location.search).get('token'));
         if (result) { setMessage('Password berhasil diubah.'); onRecovered?.(); }
       }
       if (!result) showAuthError(new Error('Permintaan gagal.'));
-    } catch { setError('Tidak dapat terhubung. Periksa koneksi internetmu.'); }
+    } catch (error) { setError(error.message || authMessage(error) || 'Tidak dapat terhubung. Periksa koneksi internetmu.'); }
     finally { setBusy(false); }
   }
   return <div className="app-shell auth-shell"><main className="auth-main">

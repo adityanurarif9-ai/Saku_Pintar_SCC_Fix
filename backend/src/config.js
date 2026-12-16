@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import path from 'node:path';
 
-const required = ['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'SESSION_SECRET'];
+const required = ['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'SESSION_SECRET', 'RESEND_API_KEY'];
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   host: process.env.HOST || '127.0.0.1',
@@ -18,8 +18,23 @@ export const config = {
   storagePath: path.resolve(process.env.STORAGE_PATH || './storage'),
   appUrl: process.env.APP_URL || 'http://127.0.0.1:5173',
   corsOrigin: process.env.CORS_ORIGIN || '',
+  resend: {
+    apiKey: process.env.RESEND_API_KEY,
+    emailFrom: process.env.EMAIL_FROM || 'Saku Pintar <noreply@mail.flexbox.web.id>',
+    emailReplyTo: process.env.EMAIL_REPLY_TO || '',
+    appBaseUrl: process.env.APP_BASE_URL || 'http://127.0.0.1:5173',
+    emailVerificationTtlHours: Number(process.env.EMAIL_VERIFICATION_TTL_HOURS || 24),
+    passwordResetTtlMinutes: Number(process.env.PASSWORD_RESET_TTL_MINUTES || 30),
+  },
 };
 if (config.nodeEnv !== 'test') {
   const missing = required.filter(key => !process.env[key]);
   if (missing.length) throw new Error(`Missing environment variables: ${missing.join(', ')}`);
+  // Placeholders keep local dev bootable; real delivery still fails loudly in the mailer.
+  const placeholder = ['RESEND_API_KEY', 'SESSION_SECRET'].filter(key => /^replace-with/.test(process.env[key] || ''));
+  if (placeholder.length) console.warn(`[config] Placeholder values still set: ${placeholder.join(', ')}`);
+  if (config.nodeEnv === 'production') {
+    const url = new URL(config.resend.appBaseUrl);
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('APP_BASE_URL must use HTTPS in production');
+  }
 }

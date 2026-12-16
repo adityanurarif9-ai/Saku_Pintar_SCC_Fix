@@ -97,7 +97,7 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
     if(email.toLowerCase()!==String(values.get('confirmEmail')||'').trim().toLowerCase()){setError('Konfirmasi email baru belum sama.');return;}
     await run('email',async()=>{
       await api.changeEmail({currentEmail:account.profile.email,password:String(values.get('current')||''),email});
-      form.reset();setShowCurrent(false);setSuccess('Permintaan perubahan dikirim. Periksa email lama dan baru untuk konfirmasi. Email akun berubah setelah verifikasi selesai.');
+      form.reset();setShowCurrent(false);setSuccess('Email konfirmasi dikirim ke alamat baru. Buka tautan untuk menyelesaikan perubahan email.');
     });
   }
   const titles={overview:'Akun Saya',profile:'Edit Profil',password:'Ganti Password',email:'Ubah Email'};
