@@ -108,7 +108,8 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     await pool.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [user.rows[0].id, httpUtil.hash(token), config.resend.passwordResetTtlMinutes]);
     const sent = await sendPasswordResetEmail({ name: user.rows[0].display_name, email: user.rows[0].email, token });
     await pool.query('UPDATE auth_tokens SET delivery_status=$1,provider_message_id=$2 WHERE token_hash=$3', [sent.delivered ? 'sent' : sent.reason === 'resend_not_configured' ? 'skipped' : 'failed', sent.providerMessageId || null, httpUtil.hash(token)]);
-    if (sent.delivered === false && sent.reason !== 'resend_not_configured') return failure(res, 'Email pemulihan belum berhasil dikirim.', 502);
+    // Anti-enumeration: never reveal whether the address exists, even if delivery failed.
+    if (sent.delivered === false && sent.reason !== 'resend_not_configured') logger.warn({ err: sent.message, reason: sent.reason }, 'Password reset email delivery failed');
   }
   response(res, null, 'Jika email terdaftar, tautan pemulihan akan dikirim.');
 });

@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c blue,green \"npm:dev:backend\" \"npm:dev:frontend\"",
+    "dev": "concurrently -n API,WEB -c blue,green \"npm:dev:backend\" \"npm:dev:frontend\"",
     "dev:stack": "npm run dev",
     "dev:frontend": "vite --host 127.0.0.1 --strictPort --port 5173",
     "dev:backend": "node backend/src/server.js",
@@ -19,7 +19,8 @@
     "test:features": "node --test tests/history.mjs tests/preferences.mjs tests/budget.mjs tests/spending-coach.mjs",
     "test:statistics": "node --test tests/statistics.mjs tests/school-report.mjs",
     "test:maintenance": "node --test tests/auth-redirect.mjs && node tests/maintenance-db.mjs",
-    "test:auth": "node --test tests/auth-limits.mjs tests/auth-redirect.mjs tests/read-timeout.mjs"
+    "test:auth": "node --test tests/auth-limits.mjs tests/auth-redirect.mjs tests/read-timeout.mjs",
+    "test:email": "node --test tests/email-mailer.mjs && node --test tests/email-token-lifecycle.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
