@@ -1,5 +1,7 @@
 export function authMessage(error) {
   const code = error?.code;
+  if (code === 'invalid_token') return 'Tautan sudah dipakai atau kedaluwarsa. Minta tautan baru.';
+  if (code === 'invalid_session') return 'Sesi berakhir. Silakan masuk kembali.';
   if (code === 'invalid_credentials') return 'Email atau password belum cocok. Coba periksa lagi.';
   if (code === 'email_not_confirmed') return 'Konfirmasi email melalui tautan yang dikirim sebelum masuk.';
   if (code === 'user_already_exists') return 'Email ini sudah terdaftar. Silakan masuk.';

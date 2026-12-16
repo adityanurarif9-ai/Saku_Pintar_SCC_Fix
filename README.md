@@ -1,3 +1,13 @@
+# SakuPintar — VPS PostgreSQL
+
+Versi ini memakai backend Node.js/Express dan PostgreSQL mandiri, tanpa layanan Supabase. Akun dan data lama dipulihkan dari backup JSON privat melalui importer yang memverifikasi seluruh nilai dan menolak menimpa database berisi data.
+
+Mulai dari [PANDUAN-VPS.md](PANDUAN-VPS.md), [.env.example](.env.example), dan [compose.yaml](compose.yaml). Tidak ada backup akun/password/data keuangan yang disimpan dalam repo kode.
+
+## Catatan versi lama
+
+Dokumentasi berikut adalah riwayat versi sebelumnya. Untuk pemasangan dan login versi ini, gunakan panduan VPS di atas; instruksi Supabase di bawah tidak lagi diperlukan.
+
 # Saku_Pintar_SCC_Fix
 bismilah SCC
 

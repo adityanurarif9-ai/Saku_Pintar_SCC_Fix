@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { supabase } from './supabase';
+import { apiClient } from './api-client';
 import { OPEN_STATUS, parseRuntimeStatus } from './runtime-utils';
 
 const runtimeApi = {
   async load(signal) {
-    if (!supabase) return OPEN_STATUS;
-    const { data, error } = await supabase.rpc('app_runtime_status').abortSignal(signal);
+    if (!apiClient) return OPEN_STATUS;
+    const { data, error } = await apiClient.rpc('app_runtime_status').abortSignal(signal);
     if (error) throw error;
     return parseRuntimeStatus(data);
   },
   async update(enabled, message) {
-    const { data, error } = await supabase.rpc('set_app_maintenance', { p_enabled: enabled, p_message: message });
+    const { data, error } = await apiClient.rpc('set_app_maintenance', { p_enabled: enabled, p_message: message });
     if (error) throw error;
     return parseRuntimeStatus(data);
   },

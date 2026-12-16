@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { supabase, authMessage, authLinkIssue } from './supabase';
+import { apiClient, authMessage, authLinkIssue } from './api-client';
 import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { authRedirectUrl } from './auth-urls';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, onRecovered, adminAccess = false, onBackToMaintenance, client = supabase }) {
+export default function AuthScreen({ recovery = false, onRecovered, adminAccess = false, onBackToMaintenance, client = apiClient }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -77,7 +77,7 @@ export default function AuthScreen({ recovery = false, onRecovered, adminAccess 
     <div className="auth-intro"><span className="auth-eyebrow">UANG SAKU TERATUR, MIMPI MAKIN DEKAT</span><h1>{titles[mode]}</h1><p>{captions[mode]}</p></div>
     <section className="auth-card">
       {!recovery && !adminAccess && <div className="auth-tabs" aria-label="Pilihan akun"><button type="button" aria-pressed={mode === 'login'} className={mode === 'login' ? 'selected' : ''} disabled={busy || resending} onClick={() => change('login')}>Masuk</button><button type="button" aria-pressed={mode === 'signup'} className={mode === 'signup' ? 'selected' : ''} disabled={busy || resending} onClick={() => change('signup')}>Daftar</button></div>}
-      {!client && <p className="setup-note" role="status">Login belum diaktifkan oleh pengelola. Konfigurasi Supabase diperlukan sebelum akun bisa digunakan.</p>}
+      {!client && <p className="setup-note" role="status">Login belum diaktifkan oleh pengelola. Hubungi pengelola aplikasi untuk memeriksa layanan login.</p>}
       <form key={mode} onSubmit={submit} aria-busy={busy}>
         {mode === 'signup' && <label>Nama lengkap<input name="name" placeholder="Nama kamu" maxLength={60} autoComplete="name" required /></label>}
         {mode !== 'reset' && <label>Email<input name="email" type="email" placeholder="nama@email.com" autoComplete="email" maxLength={254} required value={email} onChange={event => setEmail(event.target.value)} /></label>}
