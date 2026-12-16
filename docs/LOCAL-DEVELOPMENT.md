@@ -27,6 +27,8 @@ npm run db:migrate
 ## Run
 
 ```bash
+npm run db:status
+npm run db:migrate
 npm run dev
 ```
 
@@ -34,7 +36,39 @@ npm run dev
 - Backend: http://127.0.0.1:3000
 - Health: http://127.0.0.1:3000/api/health
 
-Vite proxies `/api` to backend. Browser never connects to PostgreSQL.
+`npm run dev` starts both processes through `dev:backend` and `dev:frontend`. Vite uses `--strictPort`; it fails instead of silently moving to port 5174. Vite proxies `/api` to backend. Browser never connects to PostgreSQL.
+
+Run one side only:
+
+```bash
+npm run dev:backend
+npm run dev:frontend
+```
+
+If a port is occupied, inspect first:
+
+```bash
+lsof -nP -iTCP:3000 -sTCP:LISTEN
+lsof -nP -iTCP:5173 -sTCP:LISTEN
+```
+
+Stop only known SakuPintar PIDs. Do not kill unrelated processes.
+
+### Password reset development sink
+
+Without `MAIL_PROVIDER`, reset messages are written to `storage/mail/outbox.jsonl`. This is a local testing sink, not email delivery. Read it during development; never expose it publicly. Reset tokens are single-use, hashed in `auth_tokens`, expire after 30 minutes, and revoke existing sessions.
+
+### Service worker
+
+Production registers versioned `dist/sw.js`. Vite development unregisters old workers automatically. If stale UI remains, DevTools → Application → Service Workers → **Unregister**, then Application → Storage → **Clear site data**, reload.
+
+### Runtime test
+
+```bash
+npm run test:runtime
+```
+
+Test requires PostgreSQL and proves backend persists through repeated health requests.
 
 ## Admin bootstrap
 

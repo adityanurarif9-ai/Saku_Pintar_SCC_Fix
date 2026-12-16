@@ -12,7 +12,7 @@ export default function AuthGate({ children, runtime }) {
   const [checking, setChecking] = useState(true);
   const [profile, setProfile] = useState(null);
   const [problem, setProblem] = useState('');
-  const [recovery, setRecovery] = useState(false);
+  const [recovery, setRecovery] = useState(() => new URLSearchParams(window.location.search).has('recovery'));
   const [attempt, setAttempt] = useState(0);
   const [avatarUrl, setAvatarUrl] = useState('');
   const [adminEntry, setAdminEntry] = useState(false);

@@ -6,9 +6,18 @@ import './pwa';
 import AuthGate from './AuthGate';
 import Dashboard from './Dashboard';
 import useRuntimeStatus from './useRuntimeStatus';
+import ErrorBoundary from './ErrorBoundary';
 
 function App() {
   const runtime = useRuntimeStatus();
   return <AuthGate runtime={runtime}>{account => <Dashboard key={account.user.id} account={account} runtime={runtime}/>}</AuthGate>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+
+const root = document.getElementById('root');
+try {
+  if (!root) throw new Error('React root element tidak ditemukan.');
+  createRoot(root).render(<ErrorBoundary><App /></ErrorBoundary>);
+} catch (error) {
+  console.error('React mount error:', error);
+  if (root) root.innerHTML = '<main class="app-shell auth-shell"><section class="auth-card"><h1>Aplikasi gagal dimuat</h1><p>Reload halaman. Buka DevTools Console jika error berulang.</p><button class="full-button" onclick="location.reload()">Muat ulang</button></section></main>';
+}

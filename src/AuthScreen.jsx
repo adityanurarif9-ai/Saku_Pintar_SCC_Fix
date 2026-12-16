@@ -6,7 +6,7 @@ import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, onRecovered }) {
+export default function AuthScreen({ recovery = false, onRecovered, adminAccess = false, onBackToMaintenance }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -64,8 +64,8 @@ export default function AuthScreen({ recovery = false, onRecovered }) {
         if (result) { setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.'); pauseEmail(); }
       }
       if (mode === 'reset') {
-        result = await api.changePassword({ current: '', password });
-        if (result) { setMessage('Password berhasil diubah.'); onRecovered(); }
+        result = await api.resetPassword(password, new URLSearchParams(window.location.search).get('token'));
+        if (result) { setMessage('Password berhasil diubah.'); onRecovered?.(); }
       }
       if (!result) showAuthError(new Error('Permintaan gagal.'));
     } catch { setError('Tidak dapat terhubung. Periksa koneksi internetmu.'); }
