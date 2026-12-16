@@ -2,31 +2,32 @@ import express from 'express';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
-import crypto from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
-import { randomUUID } from 'node:crypto';
 import { AppError } from './utils/http.js';
 import { pool, transaction } from './db.js';
 import { config } from './config.js';
 import * as httpUtil from './utils/http.js';
+import { getSummary, mutateWallet } from './services/wallet.js';
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, './storage/');
-  },
-  filename: (req, file, cb) => {
-    const ext = file.originalname.split('.').pop();
-    cb(null, `${req.user.id}/${randomUUID()}.${ext}`);
-  },
+const AVATAR_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const avatarDir = path.join(config.storagePath, 'avatars');
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => AVATAR_EXT[file.mimetype] ? cb(null, true) : cb(new AppError('Hanya JPG, PNG, atau WebP yang diterima.', 400)),
 });
-const fileFilter = (req, file, cb) => {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-    return cb(new AppError('Hanya JPG, PNG, atau WebP yang diterima.', 400), false);
-  }
-  cb(null, true);
+const signatureOk = (mime, buffer) => {
+  if (!buffer || buffer.length < 12) return false;
+  if (mime === 'image/jpeg') return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (mime === 'image/png') return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (mime === 'image/webp') return buffer.subarray(0, 4).toString() === 'RIFF' && buffer.subarray(8, 12).toString() === 'WEBP';
+  return false;
 };
-const upload = multer({ storage, fileFilter, limits: { fileSize: 2 * 1024 * 1024 } });
+const avatarFile = (req, name) => path.join(avatarDir, req.user.id, name);
 
 const app = express();
 app.use(helmet());
@@ -67,17 +68,48 @@ app.post('/api/auth/change-password', requireUser, async (req, res) => { const {
 app.post('/api/auth/change-email', requireUser, async (req, res) => { const { email } = req.body || {}; if (!email || !/^\S+@\S+\.\S+$/.test(email)) return failure(res, 'Email tidak valid.'); try { const existing = await pool.query('SELECT * FROM users WHERE lower(email)=lower($1) AND id != $2', [email, req.user.id]); if (existing.rows.length > 0) return failure(res, 'Email sudah terdaftar.'); await pool.query('UPDATE users SET email=$1 WHERE id=$2', [email.trim().toLowerCase(), req.user.id]); response(res, null, 'Email diubah. Periksa email untuk konfirmasi.'); } catch (error) { failure(res, 'Gagal mengubah email.'); } });
 
 // Wallet mutation engine with idempotency
-app.get('/api/wallet/summary', requireUser, async (req, res) => { const uid = req.user.id; const walResult = await pool.query(`SELECT w.balance, COALESCE(sum(t.amount) FILTER (WHERE t.kind='income'),0) income, COALESCE(sum(t.amount) FILTER (WHERE t.kind='expense'),0) expense FROM wallet_accounts w LEFT JOIN wallet_transactions t ON t.user_id=w.user_id AND date_trunc('month',t.transaction_date)=date_trunc('month',CURRENT_DATE) WHERE w.user_id=$1 GROUP BY w.balance`, [uid]); const goals = await pool.query('SELECT id,name,target,saved,notes FROM savings_goals WHERE user_id=$1 ORDER BY created_at,id', [uid]); const activities = await pool.query("SELECT id,title,kind,amount,category,to_char(transaction_date,'DD/MM/YYYY') date,notes FROM wallet_transactions WHERE user_id=$1 ORDER BY transaction_date DESC,created_at DESC,id", [uid]); response(res, { ...(walResult.rows[0] || { balance: 0, income: 0, expense: 0 }), goals: goals.rows, activities: activities.rows }); });
+app.get('/api/wallet/summary', requireUser, async (req, res) => { try { response(res, await getSummary(pool, req.user.id)); } catch (error) { failure(res, 'Gagal memuat dompet.', 500); } });
 app.post('/api/wallet/income', requireUser, (req, res) => mutate(req, res, 'income'));
 app.post('/api/wallet/expense', requireUser, (req, res) => mutate(req, res, 'expense'));
 
-async function mutate(req, res, kind) { const { amount, name, category = '', date = new Date().toISOString().slice(0,10), notes = '' } = req.body || {}; const value = Number(amount); const key = req.get('Idempotency-Key'); if (!key || key.length > 200 || !Number.isSafeInteger(value) || value < 1 || !name?.trim() || (kind === 'expense' && !['Makanan','Transportasi','Pendidikan','Hiburan','Belanja','Lainnya'].includes(category))) return failure(res, 'Data transaksi tidak valid.'); try { const result = await transaction(async client => { const fingerprint = JSON.stringify({ kind, value, name: name.trim(), category, date, notes }); const existing = await client.query('SELECT id,kind,amount,title,category,transaction_date,notes FROM wallet_transactions WHERE user_id=$1 AND idempotency_key=$2 FOR UPDATE', [req.user.id, key]); if (existing.rowCount) { const row = existing.rows[0]; if (JSON.stringify({ kind: row.kind, value: Number(row.amount), name: row.title, category: row.category, date: row.transaction_date.toISOString?.().slice(0,10) || row.transaction_date, notes: row.notes }) !== fingerprint) throw new AppError('Idempotency-Key sudah digunakan untuk data berbeda.', 409); return { transaction: row, duplicate: true }; } const wallet = await client.query('SELECT balance FROM wallet_accounts WHERE user_id=$1 FOR UPDATE', [req.user.id]); if (!wallet.rows[0] || (kind === 'expense' && Number(wallet.rows[0].balance) < value)) throw new AppError('Saldo tidak cukup.', 400); const inserted = await client.query('INSERT INTO wallet_transactions(user_id,kind,title,amount,category,transaction_date,notes,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,kind,amount,title,category,transaction_date,notes', [req.user.id, kind, name.trim(), value, kind === 'income' ? 'Pemasukan' : category, date, notes, key]); await client.query('UPDATE wallet_accounts SET balance=balance+$1 WHERE user_id=$2', [kind === 'income' ? value : -value, req.user.id]); await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [req.user.id, `wallet.${kind}`, JSON.stringify({ transaction_id: inserted.rows[0].id, amount: value })]); return { transaction: inserted.rows[0], duplicate: false }; }); response(res, result, result.duplicate ? 'Transaksi sebelumnya dikembalikan.' : 'Transaksi berhasil.', result.duplicate ? 200 : 201); } catch (error) { failure(res, error.status ? error.message : 'Transaksi gagal.', error.status || 500); } }
+async function mutate(req, res, kind) {
+  const { amount, name, category = '', date, notes = '' } = req.body || {};
+  try {
+    const result = await transaction(async client => mutateWallet(client, {
+      userId: req.user.id, kind, amount: Number(amount), name, category, date, notes,
+      idempotencyKey: req.get('Idempotency-Key'),
+    }));
+    response(res, result, result.duplicate ? 'Transaksi sebelumnya dikembalikan.' : 'Transaksi berhasil.', result.duplicate ? 200 : 201);
+  } catch (error) { failure(res, error.message || 'Transaksi gagal.', error.status || 500); }
+}
+
+// Savings and budgets
+app.post('/api/savings/goals', requireUser, async (req, res) => {
+  const { name, target, initialAmount = 0, notes = '' } = req.body || {};
+  const value = Number(target), initial = Number(initialAmount);
+  if (!String(name || '').trim() || !Number.isSafeInteger(value) || value < 1 || value > 999999999999 || !Number.isSafeInteger(initial) || initial < 0 || initial > value || String(notes).length > 300) return failure(res, 'Data target tabungan tidak valid.');
+  try { const result = await transaction(async client => {
+    const wallet = await client.query('SELECT balance FROM wallet_accounts WHERE user_id=$1 FOR UPDATE', [req.user.id]);
+    if (!wallet.rows[0] || Number(wallet.rows[0].balance) < initial) throw new AppError('Saldo tidak cukup.', 400);
+    const goal = await client.query('INSERT INTO savings_goals(user_id,name,target,saved,notes) VALUES($1,$2,$3,$4,$5) RETURNING id,name,target,saved,notes', [req.user.id, String(name).trim(), value, initial, String(notes)]);
+    if (initial) await client.query('UPDATE wallet_accounts SET balance=balance-$1 WHERE user_id=$2', [initial, req.user.id]);
+    return goal.rows[0];
+  }); response(res, result, 'Target tabungan dibuat.', 201); } catch (error) { failure(res, error.message || 'Gagal membuat target.', error.status || 500); }
+});
+app.post('/api/savings/transfer', requireUser, async (req, res) => {
+  const { goalId, amount, date, notes = '' } = req.body || {};
+  try { const result = await transaction(async client => {
+    return mutateWallet(client, { userId: req.user.id, kind: 'transfer', amount: Number(amount), name: 'Transfer ke tabungan', category: 'Tabungan', date, notes, goalId, idempotencyKey: req.get('Idempotency-Key') });
+  }); response(res, result, result.duplicate ? 'Transfer sebelumnya digunakan.' : 'Transfer tabungan berhasil.', result.duplicate ? 200 : 201); } catch (error) { failure(res, error.message || 'Transfer gagal.', error.status || 500); }
+});
+app.get('/api/budgets', requireUser, async (req, res) => { const month = String(req.query.month || ''); if (!/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month)) return failure(res, 'Bulan tidak valid.'); const result = await pool.query('SELECT category,limit_amount,month,updated_at FROM budgets WHERE user_id=$1 AND month=$2 ORDER BY category', [req.user.id, month]); response(res, result.rows); });
+app.put('/api/budgets', requireUser, async (req, res) => { const { category, limit_amount, month } = req.body || {}; const value = Number(limit_amount); if (!String(category || '').trim() || String(category).length > 60 || !Number.isSafeInteger(value) || value < 1 || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month || '')) return failure(res, 'Data budget tidak valid.'); const result = await pool.query('INSERT INTO budgets(user_id,category,limit_amount,month) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,category,month) DO UPDATE SET limit_amount=EXCLUDED.limit_amount,updated_at=now() RETURNING category,limit_amount,month,updated_at', [req.user.id, category.trim(), value, month]); response(res, result.rows[0]); });
 
 // User profile and avatar
-app.put('/api/users/me', requireUser, async (req, res) => { const { display_name, name } = req.body || {}; const nextName = String(display_name ?? name ?? '').trim(); if (!nextName || nextName.length > 60) return failure(res, 'Nama tidak valid.'); const result = await pool.query('UPDATE users SET display_name=$1 WHERE id=$2 RETURNING id,email,display_name,role,avatar_path,avatar_style', [nextName, req.user.id]); response(res, result.rows[0]); });
-app.post('/api/users/me/avatar', requireUser, upload.single('photo'), async (req, res) => { if (!req.file) return failure(res, 'Foto tidak diunggah.', 400); response(res, { avatar_url: `/api/users/me/avatar?t=${Date.now()}`, avatar_path: req.file.filename, avatar_style: req.body.style || req.user.avatar_style }); });
+app.put('/api/users/me', requireUser, async (req, res) => { const { display_name, name, style } = req.body || {}; const nextName = String(display_name ?? name ?? '').trim(); if (!nextName || nextName.length > 60) return failure(res, 'Nama tidak valid.'); const result = await pool.query('UPDATE users SET display_name=$1,avatar_style=COALESCE($2,avatar_style) WHERE id=$3 RETURNING id,email,display_name,role,avatar_path,avatar_style', [nextName, style || null, req.user.id]); response(res, result.rows[0]); });
+app.post('/api/users/me/avatar', requireUser, upload.single('photo'), async (req, res) => { if (!req.file || !signatureOk(req.file.mimetype, req.file.buffer)) return failure(res, 'File avatar tidak valid.', 400); const ext = AVATAR_EXT[req.file.mimetype], filename = `${randomUUID()}.${ext}`, relative = `${req.user.id}/${filename}`, target = avatarFile(req, filename); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, req.file.buffer, { flag: 'wx' }); const old = await pool.query('SELECT avatar_path FROM users WHERE id=$1', [req.user.id]); await pool.query('UPDATE users SET avatar_path=$1,avatar_style=COALESCE($2,avatar_style) WHERE id=$3', [relative, req.body.style || null, req.user.id]); if (old.rows[0]?.avatar_path) await fs.rm(path.join(avatarDir, old.rows[0].avatar_path.split('/').slice(1).join('/')), { force: true }); response(res, { avatar_url: `/api/users/me/avatar?t=${Date.now()}`, avatar_path: relative }, 'Avatar tersimpan.'); });
 app.delete('/api/users/me/avatar', requireUser, async (req, res) => { try { await pool.query('UPDATE users SET avatar_path=NULL,avatar_style=$1 WHERE id=$2', ['blue', req.user.id]); response(res, null, 'Avatar dihapus.'); } catch (error) { failure(res, 'Gagal menghapus avatar.'); } });
-app.get('/api/users/me/avatar', requireUser, async (req, res) => { try { const user = await pool.query('SELECT avatar_path,avatar_style FROM users WHERE id=$1', [req.user.id]); if (!user.rows[0] || !user.rows[0].avatar_path) return failure(res, 'Avatar tidak ditemukan.', 404); response(res, { avatar_url: `/storage/${user.rows[0].avatar_path}?t=${Date.now()}` }); } catch (error) { failure(res, 'Gagal memuat avatar.'); } });
+app.get('/api/users/me/avatar', requireUser, async (req, res) => { try { const user = await pool.query('SELECT avatar_path FROM users WHERE id=$1', [req.user.id]); if (!user.rows[0]?.avatar_path) return failure(res, 'Avatar tidak ditemukan.', 404); const relative = user.rows[0].avatar_path; const file = path.join(config.storagePath, 'avatars', relative); const type = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }[path.extname(file).toLowerCase()]; if (!type) return failure(res, 'Avatar tidak valid.', 404); res.type(type).send(await fs.readFile(file)); } catch (error) { if (error.code === 'ENOENT') return failure(res, 'Avatar tidak ditemukan.', 404); failure(res, 'Gagal memuat avatar.', 500); } });
 
 // Admin endpoints
 app.get('/api/admin/users', requireAdmin, async (req, res) => { const result = await pool.query('SELECT id,display_name,email,role,created_at FROM users ORDER BY created_at DESC'); response(res, result.rows); });
