@@ -6,7 +6,7 @@ import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, onExit, adminAccess = false, onBackToMaintenance, deletedNotice = false }) {
+export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, onExit, onLogin, adminAccess = false, onBackToMaintenance, deletedNotice = false }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -53,7 +53,10 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
     if ((mode === 'signup' || mode === 'reset') && password !== confirm) return setError('Konfirmasi password belum sama.');
     setBusy(true); setError(''); setMessage('');
     try {
-      if (mode === 'login') await api.login(email, password);
+      if (mode === 'login') {
+        const user = await api.login(email, password);
+        onLogin?.(user);
+      }
       if (mode === 'signup') {
         await api.register(email, password, String(form.get('name')).trim());
         const sent = true; // backend always attempts delivery; outbox handles retry

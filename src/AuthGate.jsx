@@ -136,6 +136,16 @@ export default function AuthGate({ children, runtime }) {
     setProfile(current => current?.id === next.id ? next : current);
   }
 
+  function completeLogin(user) {
+    if (!user?.id) return;
+    // Invalidate any session check still in flight from mount so its 401 (sent
+    // before the login cookie existed) cannot wipe the fresh session.
+    sessionSeq.current += 1;
+    setProblem('');
+    setChecking(false);
+    setSession({ user });
+  }
+
   async function signOut(options = {}) {
     if (!options.deleted) { try { await api.logout(); } catch { /* session may already be invalid */ } }
     if (options.deleted) setDeletedNotice(true);
@@ -186,7 +196,7 @@ export default function AuthGate({ children, runtime }) {
   }
 
   // 6. No session -> login screen.
-  if (!session) return <AuthScreen adminAccess={runtime?.status.maintenance} onBackToMaintenance={() => setAdminEntry(false)} deletedNotice={deletedNotice || false}/>;
+  if (!session) return <AuthScreen onLogin={completeLogin} adminAccess={runtime?.status.maintenance} onBackToMaintenance={() => setAdminEntry(false)} deletedNotice={deletedNotice || false}/>;
 
   // 7. Authenticated -> dashboard.
   trace('dashboard.mount', { role: profile?.role });
