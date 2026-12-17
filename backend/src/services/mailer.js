@@ -1,9 +1,9 @@
 import { Resend } from 'resend';
-import { config } from '../config.js';
+import { config, validResendKey } from '../config.js';
 import { logger } from '../logger.js';
 
-const resend = config.resend.apiKey ? new Resend(config.resend.apiKey) : null;
-if (!resend) logger.warn({ module: 'mailer' }, 'RESEND_API_KEY kosong; pengiriman email dinonaktifkan.');
+const resend = validResendKey(config.resend.apiKey) ? new Resend(config.resend.apiKey) : null;
+if (!resend) logger.warn({ module: 'mailer' }, 'RESEND_API_KEY kosong/tidak valid; pengiriman email dinonaktifkan.');
 
 /**
  * A placeholder or absent key means the provider is not wired up yet. Delivery is
@@ -16,7 +16,18 @@ if (!resend) logger.warn({ module: 'mailer' }, 'RESEND_API_KEY kosong; pengirima
  */
 export function isProviderConfigured() {
   if (config.nodeEnv === 'test') return false;
-  return Boolean(resend) && !/^replace-with/i.test(config.resend.apiKey || '');
+  return Boolean(resend) && validResendKey(config.resend.apiKey);
+}
+
+export function providerConfigStatus() {
+  return {
+    configured: isProviderConfigured(),
+    keyValid: validResendKey(config.resend.apiKey),
+    senderDomain: config.resend.senderDomain,
+    senderDomainExpected: config.resend.senderDomainExpected,
+    senderDomainValid: config.resend.senderDomain === config.resend.senderDomainExpected,
+    appBaseUrl: config.resend.appBaseUrl,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +277,7 @@ async function withTimeout(work, label) {
  * The API key and the raw token are never logged.
  */
 export async function deliver(message, { idempotencyKey } = {}) {
-  if (!isProviderConfigured()) return { delivered: false, reason: 'resend_not_configured' };
+  if (!isProviderConfigured()) return { delivered: false, reason: 'resend_not_configured', providerErrorCode: 'resend_not_configured' };
   const controller = new AbortController();
   const abort = setTimeout(() => controller.abort(), config.resend.timeoutMs);
   try {
@@ -278,15 +289,17 @@ export async function deliver(message, { idempotencyKey } = {}) {
       text: message.text,
       ...(config.resend.emailReplyTo ? { replyTo: config.resend.emailReplyTo } : {}),
     }, { ...(idempotencyKey ? { idempotencyKey } : {}), signal: controller.signal }), 'resend');
-    if (error) {
-      logger.error({ kind: message.kind, to: message.to, statusCode: error.statusCode, err: error.message }, 'Resend menolak pengiriman email');
-      return { delivered: false, reason: error.name || 'provider_error', statusCode: error.statusCode ?? null, message: error.message };
+    if (error || !data?.id) {
+      const providerErrorCode = error?.name || error?.code || 'provider_error';
+      logger.error({ kind: message.kind, to: message.to, statusCode: error?.statusCode ?? null, providerErrorCode }, 'Resend menolak pengiriman email');
+      return { delivered: false, reason: providerErrorCode, providerErrorCode, statusCode: error?.statusCode ?? null, message: error?.message || 'Provider tidak mengembalikan message ID' };
     }
-    logger.info({ kind: message.kind, to: message.to, providerMessageId: data?.id }, 'Email terkirim melalui Resend');
-    return { delivered: true, providerMessageId: data?.id };
+    logger.info({ kind: message.kind, to: message.to, providerMessageId: data.id }, 'Email diterima Resend');
+    return { delivered: true, providerMessageId: data.id };
   } catch (error) {
-    logger.error({ kind: message.kind, to: message.to, err: error.message, code: error.code }, 'Pengiriman email gagal (network/timeout)');
-    return { delivered: false, reason: error.code === 'timeout' ? 'timeout' : 'network_error', message: error.message };
+    const reason = error.code === 'timeout' || error.name === 'AbortError' ? 'timeout' : 'network_error';
+    logger.error({ kind: message.kind, to: message.to, providerErrorCode: reason, err: error.message }, 'Pengiriman email gagal (network/timeout)');
+    return { delivered: false, reason, providerErrorCode: reason, message: error.message };
   } finally { clearTimeout(abort); }
 }
 

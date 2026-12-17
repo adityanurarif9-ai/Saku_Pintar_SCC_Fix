@@ -88,6 +88,9 @@ app.use('/api/auth/resend-verification', emailLimiter);
 app.use('/api/auth/forgot-password', emailLimiter);
 app.use('/api/auth/change-email', emailLimiter);
 app.use('/api/auth/login', loginLimiter);
+// Admin tooling is already gated by requireAdmin; this only caps how hard a single
+// session can push the database through it.
+app.use('/api/admin', limiter);
 
 async function userFromRequest(req) {
   const token = req.cookies.saku_session;
@@ -137,7 +140,7 @@ app.post('/api/auth/register', async (req, res) => {
       // lost if the provider is unavailable right now.
       const verificationOutboxId = await enqueueEmail(client, {
         payload: buildVerificationEmail({ name, email: user.email, token }),
-        userId: user.id, tokenHash,
+        userId: user.id, tokenHash, token,
       });
       const welcomeOutboxId = await enqueueEmail(client, {
         payload: buildWelcomeEmail({ name, email: user.email }),
@@ -207,7 +210,7 @@ app.post('/api/auth/resend-verification', async (req, res) => {
       await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'verify_email',$2,now()+($3 * interval '1 hour'),'pending')", [user.id, tokenHash, config.resend.emailVerificationTtlHours]);
       const outboxId = await enqueueEmail(client, {
         payload: buildVerificationEmail({ name: user.display_name, email: user.email, token }),
-        userId: user.id, tokenHash,
+        userId: user.id, tokenHash, token,
       });
       return { outboxId };
     });
@@ -238,7 +241,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [u.id, tokenHash, config.resend.passwordResetTtlMinutes]);
       const outboxId = await enqueueEmail(client, {
         payload: buildPasswordResetEmail({ name: u.display_name, email: u.email, token }),
-        userId: u.id, tokenHash,
+        userId: u.id, tokenHash, token,
       });
       return { outboxId };
     });
@@ -367,7 +370,7 @@ app.post('/api/auth/change-email', requireUser, async (req, res) => {
       await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'change_email',$2,now()+($3 * interval '1 hour'),'pending')", [account.id, tokenHash, config.resend.emailVerificationTtlHours]);
       const id = await enqueueEmail(client, {
         payload: buildEmailChangeEmail({ name: account.display_name, email: nextEmail, token: raw }),
-        userId: account.id, tokenHash,
+        userId: account.id, tokenHash, token: raw,
       });
       await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [account.id, 'auth.email_change_requested', JSON.stringify({})]);
       return { outboxId: id };
@@ -530,6 +533,32 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => { const result = a
 app.get('/api/admin/statistics', requireAdmin, async (req, res) => { const result = await pool.query('SELECT count(*)::int AS users, count(*) FILTER (WHERE role=\'admin\')::int AS admins FROM users'); response(res, result.rows[0]); });
 app.put('/api/admin/settings', requireAdmin, async (req, res) => { const { enabled, message } = req.body || {}; if (typeof enabled !== 'boolean' || typeof message !== 'string' || !message.trim() || message.trim().length > 240) return failure(res, 'Setting tidak valid.'); try { await pool.query('UPDATE app_settings SET maintenance=$1,message=$2,updated_at=clock_timestamp() WHERE singleton=true', [enabled, message.trim()]); response(res, { maintenance: enabled, message: message.trim() }, 'Pengaturan berhasil diupdate.'); } catch (error) { failure(res, 'Gagal menyetting.', 500); } });
 app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => { const result = await pool.query('SELECT id,action,data,created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100'); response(res, result.rows); });
+
+// Admin-only delivery diagnostics. Deliberately selects no html/text_body/token_hash/
+// token_ciphertext: a one-time reset or verification token can never be read back here.
+const EMAIL_STATUSES = ['pending', 'sending', 'sent', 'failed', 'skipped'];
+const EMAIL_KINDS = ['verify_email', 'welcome', 'reset_password', 'password_changed', 'change_email'];
+app.get('/api/admin/email-delivery', requireAdmin, async (req, res) => {
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+  const page = Math.max(1, Number(req.query.page) || 1);
+  if (req.query.status && !EMAIL_STATUSES.includes(String(req.query.status))) return failure(res, 'Status tidak valid.', 400);
+  if (req.query.kind && !EMAIL_KINDS.includes(String(req.query.kind))) return failure(res, 'Jenis email tidak valid.', 400);
+  const params = [];
+  const filters = [];
+  if (req.query.status) { params.push(String(req.query.status)); filters.push(`status=$${params.length}`); }
+  if (req.query.kind) { params.push(String(req.query.kind)); filters.push(`kind=$${params.length}`); }
+  const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+  const { rows } = await pool.query(
+    `SELECT id, kind, recipient, status, attempts, provider_message_id, provider_error_code,
+            last_error, next_attempt_at, created_at, sent_at
+     FROM email_outbox ${where} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, (page - 1) * limit]
+  );
+  const { rows: statusRows } = await pool.query('SELECT status, count(*)::int AS n FROM email_outbox GROUP BY status');
+  const summary = { total: 0, byStatus: {} };
+  statusRows.forEach(r => { summary.byStatus[r.status] = r.n; summary.total += r.n; });
+  response(res, { rows, summary });
+});
 
 // Notifications
 app.get('/api/notifications', requireUser, async (req, res) => { const result = await pool.query('SELECT id,title,body,read_at,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100', [req.user.id]); response(res, result.rows); });
