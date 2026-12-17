@@ -5,7 +5,7 @@ const request = async (path, options = {}) => {
     const isForm = options.body instanceof FormData;
     const response = await fetch(path, { ...options, credentials: 'include', headers: { ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) }, signal: controller.signal });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) { const error = new Error(body.message || 'Request gagal.'); error.status = response.status; error.errors = body.errors; throw error; }
+    if (!response.ok || body.success === false) { const error = new Error(body.message || 'Request gagal.'); error.status = response.status; error.errors = body.errors; error.code = body.code; throw error; }
     return body.data;
   } finally { clearTimeout(timer); }
 };

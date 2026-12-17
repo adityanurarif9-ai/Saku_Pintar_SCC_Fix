@@ -8,6 +8,8 @@ export function authMessage(error) {
   if (code === 'email_address_not_authorized') return 'Email verifikasi belum bisa dikirim ke alamat ini. Pengelola perlu menyiapkan layanan pengirim email aplikasi.';
   if (code === 'weak_password') return 'Password belum memenuhi ketentuan. Gunakan minimal 8 karakter yang sulit ditebak.';
   if (code === 'same_password') return 'Gunakan password baru yang berbeda dari sebelumnya.';
+  if (code === 'invalid_token') return 'Token verifikasi tidak valid atau sudah digunakan.';
+  if (code === 'email_verification_failed') return 'Email verifikasi gagal dikirim. Gunakan tombol kirim ulang atau coba lagi nanti.';
   return 'Permintaan belum berhasil. Periksa koneksi dan coba lagi. Jika berlanjut, hubungi pengelola aplikasi.';
 }
 export function rateLimited(error) { return ['over_email_send_rate_limit','over_request_rate_limit'].includes(error?.code) || error?.status === 429; }

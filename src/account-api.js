@@ -15,5 +15,4 @@ export async function saveProfile({ name, style, photo, removePhoto }) {
 }
 export async function changePassword({ current, password }) { return request('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ current, new: password }) }); }
 export async function changeEmail({ email, password }) { return request('/api/auth/change-email', { method: 'POST', body: JSON.stringify({ email, password }) }); }
-export async function sendPasswordCode() { return true; }
 export async function sendResetEmail(email) { return request('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }); }

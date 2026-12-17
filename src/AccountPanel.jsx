@@ -24,13 +24,12 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
   const [success,setSuccess]=useState('');
   const [showCurrent,setShowCurrent]=useState(false);
   const [showNew,setShowNew]=useState(false);
-  const [needsNonce,setNeedsNonce]=useState(false);
   const panelRef=useRef(null),fileRef=useRef(null),titleRef=useRef(null),busyRef=useRef(false),closeRef=useRef(null);
   const busy=Boolean(busyAction)||closing;
   busyRef.current=busy;
   function navigate(next) {
     if(busyRef.current) return;
-    setError('');setSuccess('');setShowCurrent(false);setShowNew(false);setNeedsNonce(false);
+    setError('');setSuccess('');setShowCurrent(false);setShowNew(false);
     if(next==='profile') {setName(account.profile.display_name||'');setStyle(account.profile.avatar_style||'blue');setPhoto(null);setRemovePhoto(false);}
     setView(next);
   }
@@ -58,7 +57,6 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
     busyRef.current=true;setBusyAction(action);setError('');setSuccess('');
     try {await work();}
     catch(problem) {
-      if(['reauthentication_needed','reauthentication_not_valid','reauthentication_failed'].includes(problem?.code))setNeedsNonce(true);
       setError(action==='photo'?'Foto tidak dapat diproses. Gunakan JPG, PNG, atau WebP maksimal 8 MB.':api.accountMessage(problem));
     }
     finally{busyRef.current=false;setBusyAction('');}
@@ -86,8 +84,8 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
     const validation=validateNewPassword(current,password,confirm);
     if(validation){setError(validation);return;}
     await run('password',async()=>{
-      await api.changePassword({email:account.profile.email,current,password,nonce:String(values.get('nonce')||'').trim()});
-      form.reset();setShowCurrent(false);setShowNew(false);setNeedsNonce(false);setSuccess('Password berhasil diubah. Gunakan password baru saat masuk berikutnya.');
+      await api.changePassword({current,password});
+      form.reset();setShowCurrent(false);setShowNew(false);setSuccess('Password berhasil diubah. Gunakan password baru saat masuk berikutnya.');
     });
   }
   async function saveEmail(event) {
@@ -96,7 +94,7 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
     if(email.toLowerCase()===account.profile.email.toLowerCase()){setError('Email baru masih sama dengan email saat ini.');return;}
     if(email.toLowerCase()!==String(values.get('confirmEmail')||'').trim().toLowerCase()){setError('Konfirmasi email baru belum sama.');return;}
     await run('email',async()=>{
-      await api.changeEmail({currentEmail:account.profile.email,password:String(values.get('current')||''),email});
+      await api.changeEmail({password:String(values.get('current')||''),email});
       form.reset();setShowCurrent(false);setSuccess('Email konfirmasi dikirim ke alamat baru. Buka tautan untuk menyelesaikan perubahan email.');
     });
   }
@@ -124,7 +122,6 @@ export default function AccountPanel({account,onClose,onReplayTutorial,closing,a
           <PasswordField name="current" label="Password saat ini" visible={showCurrent} toggle={()=>setShowCurrent(!showCurrent)} autoComplete="current-password" placeholder="Password yang sedang dipakai"/>
           <PasswordField name="password" label="Password baru" visible={showNew} toggle={()=>setShowNew(!showNew)} autoComplete="new-password" placeholder="Minimal 8 karakter"/>
           <label>Konfirmasi password baru<input name="confirm" type={showNew?'text':'password'} maxLength={128} autoComplete="new-password" placeholder="Ulangi password baru" required/></label>
-          {needsNonce&&<div className="account-verification"><p>Supabase meminta kode verifikasi melalui email.</p><button type="button" onClick={()=>run('code',async()=>{await api.sendPasswordCode();setSuccess('Kode verifikasi dikirim. Periksa email akunmu.');})}>Kirim kode verifikasi</button><label>Kode verifikasi<input name="nonce" autoComplete="one-time-code" inputMode="numeric" maxLength={12} required/></label></div>}
           <button className="full-button account-save" type="submit">{busyAction==='password'?<BusyLabel>Mengubah password…</BusyLabel>:'Simpan Password Baru'}</button>
         </fieldset></form><button className="forgot-link account-forgot" disabled={busy} onClick={()=>run('reset',async()=>{await api.sendResetEmail(account.profile.email);setSuccess('Tautan pemulihan dikirim. Periksa kotak masuk dan spam email akunmu.');})}>{busyAction==='reset'?'Mengirim tautan…':'Lupa password saat ini? Kirim tautan pemulihan'}</button>
       </>}

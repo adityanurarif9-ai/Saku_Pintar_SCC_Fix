@@ -57,7 +57,13 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
       if (mode === 'login') result = await api.login(email, password);
       if (mode === 'signup') {
         result = await api.register(email, password, String(form.get('name')).trim());
-        if (result) { setMessage('Akun berhasil dibuat. Kami sudah mengirim tautan verifikasi ke emailmu. Buka tautan itu sebelum masuk, dan periksa folder spam.'); pauseEmail(); }
+        if (result) {
+          const sent = result.emailDelivery === 'sent';
+          setMessage(sent
+            ? 'Akun berhasil dibuat. Tautan verifikasi sudah dikirim ke emailmu. Buka tautan itu sebelum masuk, dan periksa folder spam.'
+            : 'Akun berhasil dibuat. Email verifikasi sedang diproses otomatis; jika belum masuk, gunakan tombol kirim ulang di bawah setelah jeda.');
+          pauseEmail();
+        }
       }
       if (mode === 'forgot') {
         result = await api.forgotPassword(email);
