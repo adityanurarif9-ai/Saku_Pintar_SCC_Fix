@@ -34,9 +34,6 @@ ENV NODE_ENV=production \
     PORT=3000 \
     STATIC_DIR=/app/dist
 
-# tzdata for correct Asia/Jakarta timestamps in logs/emails.
-RUN apk add --no-cache tzdata
-
 # Production node_modules
 COPY --from=dependencies /app/node_modules ./node_modules
 
