@@ -50,12 +50,13 @@ export default function AuthGate({ children, runtime }) {
     const seq = ++sessionSeq.current;
     setChecking(true);
     trace('session.check.start', { seq, attempt });
-    // Strip the raw token from the address bar so it is not left in history /
-    // screenshots. The token already lives in React state (recoveryToken) and is
-    // passed explicitly to the reset request — never re-read from the URL.
+    // Strip sensitive tokens only after confirming that the deep-link token has
+    // been captured in component state. Keep the original recovery token in memory
+    // while the reset form is open; AuthScreen clears it after a confirmed reset.
     const params = new URLSearchParams(window.location.search);
     const urlToken = params.get('token');
-    if (urlToken) {
+    const capturedToken = recovery ? recoveryToken : deepLink.token;
+    if (urlToken && capturedToken) {
       params.delete('token');
       const query = params.toString();
       window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
