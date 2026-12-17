@@ -18,6 +18,7 @@ import {
   buildPasswordChangedEmail, buildWelcomeEmail, isProviderConfigured,
 } from './services/mailer.js';
 import { enqueueEmail, flushOutboxRow } from './services/email-outbox.js';
+import { mountStatic } from './static.js';
 
 const AVATAR_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const avatarDir = path.join(config.storagePath, 'avatars');
@@ -530,6 +531,7 @@ app.post('/api/notifications/:id/read', requireUser, async (req, res) => { const
 
 // Maintenance - only admin
 app.put('/api/admin/maintenance', requireAdmin, async (req, res) => { const { enabled, message } = req.body || {}; if (typeof enabled !== 'boolean' || typeof message !== 'string' || !message.trim() || message.trim().length > 240) return failure(res, 'Setting tidak valid.'); try { await pool.query('UPDATE app_settings SET maintenance=$1,message=$2,updated_at=clock_timestamp() WHERE singleton=true', [enabled, message.trim()]); response(res, { maintenance: enabled, message: message.trim() }, 'Pengaturan berhasil diupdate.'); } catch (error) { failure(res, 'Gagal menyetting.', 500); } });
+mountStatic(app);
 
 app.use((error, _req, res, _next) => { console.error(error); if (error instanceof AppError) return failure(res, error.message, error.status); failure(res, 'Terjadi kesalahan server.', 500); });
 app.use((_req, res) => failure(res, 'Endpoint tidak ditemukan.', 404));

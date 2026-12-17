@@ -1,0 +1,33 @@
+# Dependencies — reinstalled inside the image, never copied from the host.
+node_modules
+**/node_modules
+
+# Local build output — produced inside the builder stage.
+dist
+
+# Git metadata and editor/OS noise.
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+
+# Secrets and local environment — never baked into the image.
+.env
+.env.*
+.env.lerd_override
+*.local
+
+# Local runtime data and database dumps.
+storage
+.local-data
+*.sql
+*.dump
+supabase
+tests
+docs
+README*.md
+PANDUAN-*.md
+.lerd.yaml
+.php-version
+.lerd_override
