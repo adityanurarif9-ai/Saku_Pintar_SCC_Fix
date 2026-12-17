@@ -13,7 +13,11 @@ import { config } from './config.js';
 import { logger } from './logger.js';
 import * as httpUtil from './utils/http.js';
 import { getSummary, mutateWallet } from './services/wallet.js';
-import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail, sendPasswordChangedEmail, sendEmailChangeEmail } from './services/mailer.js';
+import {
+  buildVerificationEmail, buildPasswordResetEmail, buildEmailChangeEmail,
+  buildPasswordChangedEmail, buildWelcomeEmail, isProviderConfigured,
+} from './services/mailer.js';
+import { enqueueEmail, flushOutboxRow } from './services/email-outbox.js';
 
 const AVATAR_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const avatarDir = path.join(config.storagePath, 'avatars');
@@ -37,10 +41,23 @@ app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
 const response = (res, data, message = 'Request berhasil', status = 200) => res.status(status).json({ success: true, message, data });
-const failure = (res, message, status = 400, errors = []) => res.status(status).json({ success: false, message, errors });
+const failure = (res, message, status = 400, errors = [], code = '') => {
+  const payload = { success: false, message, errors };
+  if (code) payload.code = code;
+  return res.status(status).json(payload);
+};
 const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false });
 app.use('/api/auth', limiter);
 app.use('/api/wallet', limiter);
+
+// Stricter limiters for email-sending and auth-sensitive endpoints
+const emailLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+app.use('/api/auth/register', emailLimiter);
+app.use('/api/auth/resend-verification', emailLimiter);
+app.use('/api/auth/forgot-password', emailLimiter);
+app.use('/api/auth/change-email', emailLimiter);
+app.use('/api/auth/login', loginLimiter);
 
 async function userFromRequest(req) {
   const token = req.cookies.saku_session;
@@ -61,13 +78,79 @@ app.get('/api/runtime/status', async (_req, res) => { const result = await pool.
 // Auth routes
 function generateSecureToken() { return crypto.randomBytes(32).toString('base64url'); }
 
-app.post('/api/auth/register', async (req, res) => { const { email, password, name = '' } = req.body || {}; if (!/^\S+@\S+\.\S+$/.test(email || '') || typeof password !== 'string' || password.length < 8 || !name.trim()) return failure(res, 'Data pendaftaran tidak valid.'); try { const user = await transaction(async client => { const result = await client.query('INSERT INTO users(email,display_name,password_hash,role) VALUES(lower($1),$2,$3,$4) RETURNING id,email,display_name,role,avatar_path,avatar_style', [email.trim(), name.trim(), await bcrypt.hash(password, 12), 'user']); const userId = result.rows[0].id; const token = generateSecureToken(); const tokenHash = httpUtil.hash(token); await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'verify_email',$2,now()+($3 * interval '1 hour'),'pending')", [userId, tokenHash, config.resend.emailVerificationTtlHours]); await client.query('INSERT INTO wallet_accounts(user_id) VALUES($1)', [userId]); return { ...result.rows[0], verificationToken: token }; }); const { verificationToken, ...userRecord } = user; await sendWelcomeEmail({ name, email }).catch(error => logger.warn({ err: error.message }, 'Welcome email tidak terkirim')); const delivery = await sendVerificationEmail({ name, email, token: verificationToken }); await pool.query('UPDATE auth_tokens SET delivery_status=$1,provider_message_id=$2 WHERE token_hash=$3', [delivery.delivered ? 'sent' : delivery.reason === 'resend_not_configured' ? 'skipped' : 'failed', delivery.providerMessageId || null, httpUtil.hash(verificationToken)]); if (!delivery.delivered && delivery.reason !== 'resend_not_configured') return failure(res, 'Akun dibuat, tetapi email verifikasi belum terkirim. Coba kirim ulang nanti.', 503); response(res, userRecord, 'Akun berhasil dibuat. Silakan verifikasi email Anda.', 201); } catch (error) { if (error.code === '23505') return failure(res, 'Email sudah terdaftar.', 409); console.error(error); failure(res, 'Pendaftaran gagal.', 500); } });
-app.post('/api/auth/login', async (req, res) => { const { email, password } = req.body || {}; const result = await pool.query('SELECT * FROM users WHERE lower(email)=lower($1)', [email || '']); const user = result.rows[0]; if (!user || !user.password_hash || !(await bcrypt.compare(password || '', user.password_hash))) return failure(res, 'Email atau password salah.', 401); if (!user.email_verified_at) return failure(res, 'Email belum diverifikasi. Periksa kotak masuk atau kirim ulang email verifikasi.', 403); const token = crypto.randomBytes(32).toString('base64url'); await pool.query('INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+($3 * interval \'1 second\'))', [user.id, httpUtil.hash(token), config.sessionTtl]); res.cookie('saku_session', token, { httpOnly: true, sameSite: 'lax', secure: config.nodeEnv === 'production', maxAge: config.sessionTtl * 1000 }); response(res, { id: user.id, email: user.email, display_name: user.display_name, role: user.role }); });
+// Map a delivery result to a user-facing state. A provider failure never loses the
+// token: the message stays in email_outbox and the worker retries it.
+function deliveryNote(result) {
+  if (result.delivered) return 'Email terkirim.';
+  if (result.reason === 'resend_not_configured') return 'Layanan email belum dikonfigurasi; email akan dikirim setelah aktif.';
+  return 'Email sedang antre untuk dikirim ulang otomatis.';
+}
+
+app.post('/api/auth/register', async (req, res) => {
+  const { email, password, name = '' } = req.body || {};
+  if (!/^\S+@\S+\.\S+$/.test(email || '') || typeof password !== 'string' || password.length < 8 || !name.trim()) return failure(res, 'Data pendaftaran tidak valid.');
+  try {
+    const created = await transaction(async client => {
+      const result = await client.query(
+        'INSERT INTO users(email,display_name,password_hash,role) VALUES(lower($1),$2,$3,$4) RETURNING id,email,display_name,role,avatar_path,avatar_style',
+        [email.trim(), name.trim(), await bcrypt.hash(password, 12), 'user']
+      );
+      const user = result.rows[0];
+      const token = generateSecureToken();
+      const tokenHash = httpUtil.hash(token);
+      await client.query(
+        "INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'verify_email',$2,now()+($3 * interval '1 hour'),'pending')",
+        [user.id, tokenHash, config.resend.emailVerificationTtlHours]
+      );
+      await client.query('INSERT INTO wallet_accounts(user_id) VALUES($1)', [user.id]);
+      // Enqueue verification + welcome inside the same transaction so neither can be
+      // lost if the provider is unavailable right now.
+      const verificationOutboxId = await enqueueEmail(client, {
+        payload: buildVerificationEmail({ name, email: user.email, token }),
+        userId: user.id, tokenHash,
+      });
+      const welcomeOutboxId = await enqueueEmail(client, {
+        payload: buildWelcomeEmail({ name, email: user.email }),
+        userId: user.id,
+      });
+      return { user, verificationOutboxId, welcomeOutboxId };
+    });
+    // Attempt immediate delivery; failures stay queued for the worker to retry.
+    const delivery = await flushOutboxRow(created.verificationOutboxId);
+    await flushOutboxRow(created.welcomeOutboxId).catch(() => {});
+    if (!delivery.delivered && delivery.reason !== 'resend_not_configured') {
+      logger.warn({ userId: created.user.id, reason: delivery.reason }, 'Email verifikasi dijadwalkan ulang (outbox)');
+    }
+    const emailDelivery = delivery.delivered ? 'sent' : delivery.reason === 'resend_not_configured' ? 'skipped' : 'pending';
+    response(res, { ...created.user, emailDelivery }, `Akun berhasil dibuat. ${deliveryNote(delivery)} Silakan verifikasi email Anda.`, 201);
+  } catch (error) {
+    if (error.code === '23505') return failure(res, 'Email sudah terdaftar.', 409);
+    logger.error({ err: error.message }, 'Pendaftaran gagal');
+    failure(res, 'Pendaftaran gagal.', 500);
+  }
+});
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password } = req.body || {};
+  try {
+    const result = await pool.query('SELECT * FROM users WHERE lower(email)=lower($1)', [email || '']);
+    const user = result.rows[0];
+    if (!user || !user.password_hash || !(await bcrypt.compare(password || '', user.password_hash))) {
+      return res.status(401).json({ success: false, message: 'Email atau password salah.', code: 'invalid_credentials', errors: [] });
+    }
+    if (!user.email_verified_at) {
+      return res.status(403).json({ success: false, message: 'Email belum diverifikasi. Periksa kotak masuk atau kirim ulang email verifikasi.', code: 'email_not_confirmed', errors: [] });
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    await pool.query("INSERT INTO user_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+($3 * interval '1 second'))", [user.id, httpUtil.hash(token), config.sessionTtl]);
+    res.cookie('saku_session', token, { httpOnly: true, sameSite: 'lax', secure: config.nodeEnv === 'production', maxAge: config.sessionTtl * 1000 });
+    response(res, { id: user.id, email: user.email, display_name: user.display_name, role: user.role });
+  } catch (error) { logger.error({ err: error.message }, 'Login gagal'); failure(res, 'Login gagal.', 500); }
+});
 app.post('/api/auth/logout', requireUser, async (req, res) => { await pool.query('DELETE FROM user_sessions WHERE token_hash=$1', [httpUtil.hash(req.cookies.saku_session)]); res.clearCookie('saku_session'); response(res, null, 'Logout berhasil.'); });
 app.get('/api/auth/me', requireUser, (req, res) => response(res, { id: req.user.id, email: req.user.email, display_name: req.user.display_name, role: req.user.role }));
 app.post('/api/auth/verify-email', async (req, res) => {
   const { token } = req.body || {};
-  if (typeof token !== 'string' || token.length < 32) return failure(res, 'Token verifikasi tidak valid.', 400);
+  if (typeof token !== 'string' || token.length < 32) return failure(res, 'Token verifikasi tidak valid.', 400, [], 'invalid_token');
   try {
     const result = await transaction(async client => {
       const consumed = await client.query(`UPDATE auth_tokens SET used_at=clock_timestamp() WHERE token_hash=$1 AND kind='verify_email' AND used_at IS NULL AND expires_at > clock_timestamp() RETURNING user_id`, [httpUtil.hash(token)]);
@@ -76,40 +159,63 @@ app.post('/api/auth/verify-email', async (req, res) => {
       return consumed.rows[0].user_id;
     });
     response(res, { userId: result }, 'Email terverifikasi.');
-  } catch (error) { failure(res, error.message || 'Verifikasi email gagal.', error.status || 500); }
+  } catch (error) { failure(res, error.message || 'Verifikasi email gagal.', error.status || 500, [], 'email_verification_failed'); }
 });
 app.post('/api/auth/resend-verification', async (req, res) => {
   const { email } = req.body || {};
   if (!/^\S+@\S+\.\S+$/.test(email || '')) return failure(res, 'Email tidak valid.');
-  const result = await transaction(async client => {
-    const userResult = await client.query('SELECT id,email,display_name,email_verified_at FROM users WHERE lower(email)=lower($1)', [email.trim()]);
-    if (!userResult.rowCount || userResult.rows[0].email_verified_at) return null;
-    const user = userResult.rows[0];
-    const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='verify_email' AND created_at > now() - interval '60 seconds' LIMIT 1", [user.id]);
-    if (recent.rowCount) throw new AppError('Tunggu 60 detik sebelum meminta email verifikasi lagi.', 429);
-    await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='verify_email' AND used_at IS NULL", [user.id]);
-    const token = generateSecureToken();
-    await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'verify_email',$2,now()+($3 * interval '1 hour'),'pending')", [user.id, httpUtil.hash(token), config.resend.emailVerificationTtlHours]);
-    return { ...user, token };
-  });
-  if (result) {
-    const delivery = await sendVerificationEmail({ name: result.display_name, email: result.email, token: result.token });
-    await pool.query('UPDATE auth_tokens SET delivery_status=$1,provider_message_id=$2 WHERE token_hash=$3', [delivery.delivered ? 'sent' : delivery.reason === 'resend_not_configured' ? 'skipped' : 'failed', delivery.providerMessageId || null, httpUtil.hash(result.token)]);
+  try {
+    const result = await transaction(async client => {
+      const userResult = await client.query('SELECT id,email,display_name,email_verified_at FROM users WHERE lower(email)=lower($1)', [email.trim()]);
+      if (!userResult.rowCount || userResult.rows[0].email_verified_at) return null;
+      const user = userResult.rows[0];
+      const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='verify_email' AND created_at > now() - interval '60 seconds' LIMIT 1", [user.id]);
+      if (recent.rowCount) throw new AppError('Tunggu 60 detik sebelum meminta email verifikasi lagi.', 429);
+      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='verify_email' AND used_at IS NULL", [user.id]);
+      const token = generateSecureToken();
+      const tokenHash = httpUtil.hash(token);
+      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'verify_email',$2,now()+($3 * interval '1 hour'),'pending')", [user.id, tokenHash, config.resend.emailVerificationTtlHours]);
+      const outboxId = await enqueueEmail(client, {
+        payload: buildVerificationEmail({ name: user.display_name, email: user.email, token }),
+        userId: user.id, tokenHash,
+      });
+      return { outboxId };
+    });
+    if (result) await flushOutboxRow(result.outboxId).catch(() => {});
+  } catch (error) {
+    if (error instanceof AppError) return failure(res, error.message, error.status);
+    logger.error({ err: error.message }, 'Resend verifikasi gagal');
+    return failure(res, 'Permintaan belum berhasil.', 500);
   }
+  // Anti-enumeration: same message whether or not the address exists.
   response(res, null, 'Jika email terdaftar dan belum diverifikasi, email verifikasi akan dikirim.');
 });
 app.post('/api/auth/forgot-password', async (req, res) => {
   const { email } = req.body || {};
   if (!/^\S+@\S+\.\S+$/.test(email || '')) return failure(res, 'Email tidak valid.');
-  const user = await pool.query('SELECT id,email,display_name FROM users WHERE lower(email)=lower($1)', [email.trim()]);
-  if (user.rowCount) {
-    const token = generateSecureToken();
-    await pool.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL", [user.rows[0].id]);
-    await pool.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [user.rows[0].id, httpUtil.hash(token), config.resend.passwordResetTtlMinutes]);
-    const sent = await sendPasswordResetEmail({ name: user.rows[0].display_name, email: user.rows[0].email, token });
-    await pool.query('UPDATE auth_tokens SET delivery_status=$1,provider_message_id=$2 WHERE token_hash=$3', [sent.delivered ? 'sent' : sent.reason === 'resend_not_configured' ? 'skipped' : 'failed', sent.providerMessageId || null, httpUtil.hash(token)]);
-    // Anti-enumeration: never reveal whether the address exists, even if delivery failed.
-    if (sent.delivered === false && sent.reason !== 'resend_not_configured') logger.warn({ err: sent.message, reason: sent.reason }, 'Password reset email delivery failed');
+  try {
+    const enqueued = await transaction(async client => {
+      // FOR UPDATE serialises concurrent forgot-password requests for the same user.
+      const user = await client.query('SELECT id,email,display_name FROM users WHERE lower(email)=lower($1) FOR UPDATE', [email.trim()]);
+      if (!user.rowCount) return null;
+      const u = user.rows[0];
+      // Cooldown: ignore a repeat request within 60 seconds (duplicate protection).
+      const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND created_at > now() - interval '60 seconds' LIMIT 1", [u.id]);
+      if (recent.rowCount) return null;
+      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL", [u.id]);
+      const token = generateSecureToken();
+      const tokenHash = httpUtil.hash(token);
+      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [u.id, tokenHash, config.resend.passwordResetTtlMinutes]);
+      const outboxId = await enqueueEmail(client, {
+        payload: buildPasswordResetEmail({ name: u.display_name, email: u.email, token }),
+        userId: u.id, tokenHash,
+      });
+      return { outboxId };
+    });
+    if (enqueued) await flushOutboxRow(enqueued.outboxId).catch(() => {});
+  } catch (error) {
+    // Anti-enumeration: log server-side only, never expose existence or delivery status.
+    logger.error({ err: error.message }, 'Forgot-password gagal diproses');
   }
   response(res, null, 'Jika email terdaftar, tautan pemulihan akan dikirim.');
 });
@@ -117,39 +223,88 @@ app.post('/api/auth/reset-password', async (req, res) => {
   const { password, token } = req.body || {};
   if (typeof token !== 'string' || token.length < 32 || typeof password !== 'string' || password.length < 8) return failure(res, 'Data reset password tidak valid.');
   const hashed = await bcrypt.hash(password, 12);
-  const result = await transaction(async client => {
-    const tokenRow = await client.query("SELECT user_id FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password' AND used_at IS NULL AND expires_at > now() FOR UPDATE", [httpUtil.hash(token)]);
-    if (!tokenRow.rowCount) throw new AppError('Token reset tidak valid atau sudah kedaluwarsa.', 400);
-    const userId = tokenRow.rows[0].user_id;
-    await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, userId]);
-    await client.query('UPDATE auth_tokens SET used_at=now() WHERE token_hash=$1', [httpUtil.hash(token)]);
-    await client.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
-    return userId;
-  });
-  const changed = await pool.query('SELECT email,display_name FROM users WHERE id=$1', [result]);
-  await sendPasswordChangedEmail({ name: changed.rows[0]?.display_name || '', email: changed.rows[0]?.email || '' });
-  response(res, null, 'Password berhasil diubah.');
+  try {
+    const outboxId = await transaction(async client => {
+      // FOR UPDATE + used_at guard make consumption atomic: a double-submit or race
+      // only ever succeeds once.
+      const tokenRow = await client.query("SELECT user_id FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password' AND used_at IS NULL AND expires_at > now() FOR UPDATE", [httpUtil.hash(token)]);
+      if (!tokenRow.rowCount) throw new AppError('Token reset tidak valid atau sudah kedaluwarsa.', 400);
+      const userId = tokenRow.rows[0].user_id;
+      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, userId]);
+      await client.query('UPDATE auth_tokens SET used_at=now() WHERE token_hash=$1', [httpUtil.hash(token)]);
+      // Session revocation: every other session is ended by the password reset.
+      await client.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
+      const changed = await client.query('SELECT email,display_name FROM users WHERE id=$1', [userId]);
+      return enqueueEmail(client, {
+        payload: buildPasswordChangedEmail({ name: changed.rows[0]?.display_name || '', email: changed.rows[0]?.email || '' }),
+        userId,
+      });
+    });
+    // Best-effort notice; a failure here must not undo the successful reset.
+    await flushOutboxRow(outboxId).catch(() => {});
+    response(res, null, 'Password berhasil diubah.');
+  } catch (error) {
+    if (error instanceof AppError) return failure(res, error.message, error.status);
+    logger.error({ err: error.message }, 'Reset password gagal');
+    failure(res, 'Reset password gagal.', 500);
+  }
 });
-app.post('/api/auth/change-password', requireUser, async (req, res) => { const { current, new: newPassword } = req.body || {}; if (!current || !newPassword || newPassword.length < 8) return failure(res, 'Data tidak valid.'); try { const user = await pool.query('SELECT * FROM users WHERE id=$1', [req.user.id]); if (!(await bcrypt.compare(current, user.rows[0].password_hash))) return failure(res, 'Password salah.'); const currentHash = httpUtil.hash(req.cookies.saku_session); await transaction(async client => { await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(newPassword, 12), req.user.id]); await client.query('DELETE FROM user_sessions WHERE user_id=$1 AND token_hash <> $2', [req.user.id, currentHash]); }); await sendPasswordChangedEmail({ name: user.rows[0].display_name, email: user.rows[0].email }); response(res, null, 'Password diubah.'); } catch (error) { failure(res, 'Gagal mengubah password.', 500); } });
+app.post('/api/auth/change-password', requireUser, async (req, res) => {
+  const { current, new: newPassword } = req.body || {};
+  if (!current || !newPassword || newPassword.length < 8) return failure(res, 'Data tidak valid.');
+  try {
+    const user = await pool.query('SELECT * FROM users WHERE id=$1', [req.user.id]);
+    if (!(await bcrypt.compare(current, user.rows[0].password_hash))) return failure(res, 'Password salah.');
+    const currentHash = httpUtil.hash(req.cookies.saku_session);
+    const outboxId = await transaction(async client => {
+      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(newPassword, 12), req.user.id]);
+      // Keep the current session, end every other device.
+      await client.query('DELETE FROM user_sessions WHERE user_id=$1 AND token_hash <> $2', [req.user.id, currentHash]);
+      return enqueueEmail(client, {
+        payload: buildPasswordChangedEmail({ name: user.rows[0].display_name, email: user.rows[0].email }),
+        userId: req.user.id,
+      });
+    });
+    await flushOutboxRow(outboxId).catch(() => {});
+    response(res, null, 'Password diubah.');
+  } catch (error) { logger.error({ err: error.message }, 'Gagal mengubah password'); failure(res, 'Gagal mengubah password.', 500); }
+});
 app.post('/api/auth/change-email', requireUser, async (req, res) => {
-  const { email } = req.body || {};
+  const { email, password } = req.body || {};
   const nextEmail = String(email || '').trim().toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(nextEmail)) return failure(res, 'Email tidak valid.');
+  // Re-authenticate: a hijacked session must not be able to repoint the account.
+  if (typeof password !== 'string' || !password) return failure(res, 'Password saat ini diperlukan.', 400);
   try {
-    const token = await transaction(async client => {
+    const user = await pool.query('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
+    if (!(await bcrypt.compare(password, user.rows[0]?.password_hash || ''))) return failure(res, 'Password salah.', 401);
+    const { outboxId } = await transaction(async client => {
       const existing = await client.query('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2', [nextEmail, req.user.id]);
       if (existing.rowCount) throw new AppError('Email sudah terdaftar.', 409);
       await client.query('UPDATE users SET pending_email=$1 WHERE id=$2', [nextEmail, req.user.id]);
       await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='change_email' AND used_at IS NULL", [req.user.id]);
       const raw = generateSecureToken();
-      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'change_email',$2,now()+($3 * interval '1 hour'),'pending')", [req.user.id, httpUtil.hash(raw), config.resend.emailVerificationTtlHours]);
-      return raw;
+      const tokenHash = httpUtil.hash(raw);
+      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'change_email',$2,now()+($3 * interval '1 hour'),'pending')", [req.user.id, tokenHash, config.resend.emailVerificationTtlHours]);
+      const id = await enqueueEmail(client, {
+        payload: buildEmailChangeEmail({ name: req.user.display_name, email: nextEmail, token: raw }),
+        userId: req.user.id, tokenHash,
+      });
+      return { outboxId: id };
     });
-    const delivery = await sendEmailChangeEmail({ name: req.user.display_name, email: nextEmail, token });
-    await pool.query('UPDATE auth_tokens SET delivery_status=$1,provider_message_id=$2 WHERE token_hash=$3', [delivery.delivered ? 'sent' : delivery.reason === 'resend_not_configured' ? 'skipped' : 'failed', delivery.providerMessageId || null, httpUtil.hash(token)]);
-    if (!delivery.delivered && delivery.reason !== 'resend_not_configured') return failure(res, 'Email konfirmasi belum berhasil dikirim.', 502);
-    response(res, null, 'Email dikirim. Buka tautan konfirmasi untuk menyelesaikan perubahan.');
-  } catch (error) { failure(res, error.message || 'Gagal mengubah email.', error.status || 500); }
+    const delivery = await flushOutboxRow(outboxId);
+    if (!delivery.delivered && delivery.reason !== 'resend_not_configured') {
+      // The request is queued for retry; do not claim it was sent.
+      return failure(res, 'Email konfirmasi sedang antre dikirim ulang. Coba lagi sebentar.', 503);
+    }
+    response(res, null, delivery.reason === 'resend_not_configured'
+      ? 'Layanan email belum dikonfigurasi; konfirmasi akan dikirim setelah aktif.'
+      : 'Email dikirim. Buka tautan konfirmasi untuk menyelesaikan perubahan.');
+  } catch (error) {
+    if (error instanceof AppError) return failure(res, error.message, error.status);
+    logger.error({ err: error.message }, 'Gagal mengubah email');
+    failure(res, 'Gagal mengubah email.', 500);
+  }
 });
 app.post('/api/auth/confirm-email-change', async (req, res) => {
   const { token } = req.body || {};
@@ -162,10 +317,19 @@ app.post('/api/auth/confirm-email-change', async (req, res) => {
       const pending = await client.query('SELECT pending_email FROM users WHERE id=$1 FOR UPDATE', [userId]);
       const nextEmail = pending.rows[0]?.pending_email;
       if (!nextEmail) throw new AppError('Tidak ada perubahan email yang menunggu konfirmasi.', 400);
+      // Guard against a race where the target email was claimed by another signup.
+      const taken = await client.query('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2', [nextEmail, userId]);
+      if (taken.rowCount) throw new AppError('Email sudah dipakai akun lain.', 409);
       await client.query('UPDATE users SET email=$1,pending_email=NULL WHERE id=$2', [nextEmail, userId]);
+      // Security: changing the login email ends every other session.
+      await client.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
     });
-    response(res, null, 'Email berhasil diperbarui.');
-  } catch (error) { failure(res, error.message || 'Konfirmasi email gagal.', error.status || 500); }
+    response(res, null, 'Email berhasil diperbarui. Silakan masuk kembali.');
+  } catch (error) {
+    if (error instanceof AppError) return failure(res, error.message, error.status);
+    logger.error({ err: error.message }, 'Konfirmasi email gagal');
+    failure(res, 'Konfirmasi email gagal.', 500);
+  }
 });
 
 // Wallet mutation engine with idempotency
