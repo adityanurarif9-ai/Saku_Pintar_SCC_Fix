@@ -10,6 +10,9 @@ export function authMessage(error) {
   if (code === 'same_password') return 'Gunakan password baru yang berbeda dari sebelumnya.';
   if (code === 'invalid_token') return 'Token verifikasi tidak valid atau sudah digunakan.';
   if (code === 'email_verification_failed') return 'Email verifikasi gagal dikirim. Gunakan tombol kirim ulang atau coba lagi nanti.';
+  if (code === 'invalid_reset_token') return 'Token reset password tidak valid atau sudah digunakan.';
+  if (code === 'expired_reset_token') return 'Token reset password telah kedaluwarsa.';
+  if (code === 'used_reset_token') return 'Token reset password sudah digunakan. Permintaan reset harus dilakukan sekali saja.';
   return 'Permintaan belum berhasil. Periksa koneksi dan coba lagi. Jika berlanjut, hubungi pengelola aplikasi.';
 }
 export function rateLimited(error) { return ['over_email_send_rate_limit','over_request_rate_limit'].includes(error?.code) || error?.status === 429; }

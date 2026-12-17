@@ -19,6 +19,14 @@ const request = async (path, options = {}) => {
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeout || DEFAULT_TIMEOUT);
+  // Honour a caller-supplied AbortSignal (used by the runtime status hook so an
+  // unmount can cancel an in-flight check) without losing our own timeout abort.
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   try {
     const isForm = options.body instanceof FormData;
     let response;
@@ -39,15 +47,28 @@ const request = async (path, options = {}) => {
       throw error;
     }
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) {
-      const error = new Error(friendlyMessage(response.status, body));
+    // If response is not ok, always throw an error with friendly message
+    // so callers can always distinguish "no session" from "service error"
+    if (!response.ok) {
+      const error = new Error(friendlyMessage(response.status, body, 'Permintaan gagal'));
+      error.status = response.status;
+      error.errors = body.errors;
+      error.code = body.code;
+      throw error;
+    }
+    // Even if body.success === false, throw so callers can distinguish
+    if (body.success === false) {
+      const error = new Error(friendlyMessage(response.status, body, 'Permintaan gagal'));
       error.status = response.status;
       error.errors = body.errors;
       error.code = body.code;
       throw error;
     }
     return body.data;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
 };
 
 export const api = {
