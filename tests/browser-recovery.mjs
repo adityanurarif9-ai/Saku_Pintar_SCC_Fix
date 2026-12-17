@@ -76,10 +76,10 @@ try {
   await page.waitForTimeout(3000);
 
   const body = await page.locator('body').innerText();
-  // The exact bug: this text must NOT appear after a successful reset.
+  // Successful reset must return user to login, not leave a stale recovery screen.
   check('generic error is NOT shown', !body.includes('Permintaan belum berhasil'), body.slice(0, 300));
-  check('success state is shown', /Password berhasil diubah/i.test(body), body.slice(0, 300));
-  check('a "Masuk" button is available', (await page.getByRole('button', { name: /Masuk/i }).count()) > 0);
+  check('redirects to login page', new URL(page.url()).pathname === '/', page.url());
+  check('login form is shown', (await page.locator('input[name=email]').count()) > 0 && /Selamat datang kembali/i.test(body), body.slice(0, 300));
 
   // The database must actually hold the new password.
   const pw = await pool.query('SELECT password_hash FROM users WHERE id=$1', [userId]);
