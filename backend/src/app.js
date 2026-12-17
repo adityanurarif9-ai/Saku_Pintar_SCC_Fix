@@ -225,31 +225,63 @@ app.post('/api/auth/resend-verification', async (req, res) => {
 });
 app.post('/api/auth/forgot-password', async (req, res) => {
   const { email } = req.body || {};
-  if (!/^\S+@\S+\.\S+$/.test(email || '')) return failure(res, 'Email tidak valid.');
+  if (!/^\\S+@\\S+\\.\\S+$/.test(email || '')) return failure(res, 'Email tidak valid.');
+
   try {
     const enqueued = await transaction(async client => {
-      // FOR UPDATE serialises concurrent forgot-password requests for the same user.
-      const user = await client.query('SELECT id,email,display_name FROM users WHERE lower(email)=lower($1) FOR UPDATE', [email.trim()]);
+      // Lock the account row so simultaneous requests for one address are serialized.
+      const user = await client.query(
+        'SELECT id,email,display_name FROM users WHERE lower(email)=lower($1) FOR UPDATE',
+        [email.trim()]
+      );
       if (!user.rowCount) return null;
+
       const u = user.rows[0];
-      // Cooldown: ignore a repeat request within 60 seconds (duplicate protection).
-      const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND created_at > now() - interval '60 seconds' LIMIT 1", [u.id]);
+      // Respect the cooldown BEFORE revoking existing tokens. A blocked/repeated
+      // request must never invalidate the link already delivered to the user.
+      const recent = await client.query(
+        "SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND created_at > now() - interval '60 seconds' LIMIT 1",
+        [u.id]
+      );
       if (recent.rowCount) return null;
-      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL", [u.id]);
+
+      // Only supersede active tokens after we have decided to issue a replacement.
+      await client.query(
+        "UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL",
+        [u.id]
+      );
+
       const token = generateSecureToken();
       const tokenHash = httpUtil.hash(token);
-      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [u.id, tokenHash, config.resend.passwordResetTtlMinutes]);
+      await client.query(
+        "INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')",
+        [u.id, tokenHash, config.resend.passwordResetTtlMinutes]
+      );
+
       const outboxId = await enqueueEmail(client, {
         payload: buildPasswordResetEmail({ name: u.display_name, email: u.email, token }),
-        userId: u.id, tokenHash, token,
+        userId: u.id,
+        tokenHash,
       });
       return { outboxId };
     });
-    if (enqueued) await flushOutboxRow(enqueued.outboxId).catch(() => {});
+
+    // A null result is deliberately indistinguishable publicly (anti-enumeration and
+    // anti-abuse), but its existing active recovery token remains valid.
+    if (enqueued) {
+      const delivery = await flushOutboxRow(enqueued.outboxId);
+      if (!delivery.delivered) {
+        logger.warn(
+          { outboxId: enqueued.outboxId, reason: delivery.reason || 'delivery_failed' },
+          'Email reset password belum terkirim; outbox akan diproses ulang'
+        );
+      }
+    }
   } catch (error) {
-    // Anti-enumeration: log server-side only, never expose existence or delivery status.
+    // Do not expose account existence, database details, or provider errors.
     logger.error({ err: error.message }, 'Forgot-password gagal diproses');
   }
+
   response(res, null, 'Jika email terdaftar, tautan pemulihan akan dikirim.');
 });
 app.post('/api/auth/reset-password', async (req, res) => {

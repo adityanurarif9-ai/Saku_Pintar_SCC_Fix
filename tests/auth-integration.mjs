@@ -458,6 +458,37 @@ test('FLOW C: reset password email links to the configured APP_BASE_URL with the
   assert.match(html, /Buat Password Baru/, 'reset CTA button label is present');
 });
 
+test('FLOW C: forgot-password cooldown preserves the existing active token', async () => {
+  const user = await createUser();
+  await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
+
+  const before = await pool.query(
+    "SELECT token_hash, used_at FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' ORDER BY created_at DESC LIMIT 1",
+    [user.id]
+  );
+  assert.ok(before.rowCount, 'first reset token exists');
+  assert.equal(before.rows[0].used_at, null, 'first token is active');
+
+  // A second request inside the cooldown is ignored. It must not invalidate
+  // the first email link while also failing to issue a replacement.
+  const repeated = await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
+  assert.equal(repeated.status, 200);
+
+  const after = await pool.query(
+    "SELECT token_hash, used_at FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' ORDER BY created_at DESC LIMIT 1",
+    [user.id]
+  );
+  assert.equal(after.rows[0].token_hash, before.rows[0].token_hash, 'no replacement token was issued');
+  assert.equal(after.rows[0].used_at, null, 'existing link remains active');
+
+  const rawToken = await rawTokenFromOutbox(user.id, 'reset_password');
+  const reset = await makeClient().request('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token: rawToken, password: 'CooldownSafePass456!' },
+  });
+  assert.equal(reset.status, 200, 'the previously issued email link still works');
+});
+
 test('FLOW C: forgot-password cooldown does not issue a second token within 60 seconds', async () => {
   const user = await createUser();
   await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
