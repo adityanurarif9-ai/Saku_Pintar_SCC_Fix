@@ -6,12 +6,12 @@ import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, adminAccess = false, onBackToMaintenance }) {
+export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, adminAccess = false, onBackToMaintenance, deletedNotice = false }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState(() => typeof window === 'undefined' ? '' : confirmationError(window.location.href));
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(deletedNotice ? 'Akun kamu berhasil dihapus. Terima kasih telah menggunakan Saku Pintar.' : '');
   const [email, setEmail] = useState('');
   const [resending, setResending] = useState(false);
   const [resendUntil, setResendUntil] = useState(readEmailPause);

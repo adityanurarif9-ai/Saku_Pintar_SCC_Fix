@@ -5,9 +5,6 @@ import { logger } from '../logger.js';
 const resend = config.resend.apiKey ? new Resend(config.resend.apiKey) : null;
 if (!resend) logger.warn({ module: 'mailer' }, 'RESEND_API_KEY kosong; pengiriman email dinonaktifkan.');
 
-const BRAND = '#18181b';
-const ACCENT = '#3b82f6';
-
 /**
  * A placeholder or absent key means the provider is not wired up yet. Delivery is
  * reported as `skipped` instead of pretending an email was sent.
@@ -16,24 +13,124 @@ export function isProviderConfigured() {
   return Boolean(resend) && !/^replace-with/i.test(config.resend.apiKey || '');
 }
 
-function layout({ heading, body, cta }) {
-  const button = cta
-    ? `<div style="text-align:center;margin:32px 0"><a href="${cta.href}" style="background:${cta.color || ACCENT};color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:8px;font-weight:600;display:inline-block">${cta.label}</a></div>`
-    : '';
-  return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#4a5568">
-<div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
-<div style="background:${BRAND};color:#f9fafb;padding:24px;text-align:center"><h1 style="margin:0;font-size:22px;letter-spacing:.5px">Saku Pintar</h1></div>
-<div style="padding:32px 28px">${heading}${body}${button}</div>
-<div style="background:#f1f5f9;color:#64748b;font-size:12px;padding:16px;text-align:center">Saku Pintar &bull; Catatan Keuangan dan Uang Saku Pelajar</div>
-</div></body></html>`;
-}
+// ---------------------------------------------------------------------------
+// Brand tokens for transactional email. Light-neutral background, clear type,
+// blue accent, white content card, consistent spacing. Gmail-safe inline styles.
+// ---------------------------------------------------------------------------
+const BRAND = {
+  name: 'Saku Pintar',
+  tagline: 'Catatan Keuangan dan Uang Saku Pelajar',
+  ink: '#0f172a',
+  inkSoft: '#475569',
+  inkFaint: '#64748b',
+  accent: '#2860f5',
+  accentSoft: '#eaf1ff',
+  accentStrong: '#1e40c8',
+  success: '#168d65',
+  successSoft: '#e6f7ef',
+  danger: '#dc2626',
+  dangerSoft: '#fef2f2',
+  page: '#f1f5f9',
+  card: '#ffffff',
+  border: '#e2e8f0',
+  borderSoft: '#edf1f7',
+};
+
+// The logo is served from the canonical public app URL. Gmail fetches the image
+// over HTTPS, so the base must be the production APP_BASE_URL (never localhost).
+const logoBase = (() => {
+  const raw = config.resend.appBaseUrl || '';
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.origin;
+  } catch { /* fall through */ }
+  return 'https://www.flexboxstudio.site';
+})();
+const LOGO_URL = `${logoBase}/saku-pintar-logo.png`;
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const greeting = name => `<p style="font-size:16px;line-height:1.6;margin:0 0 16px">Halo <strong style="color:${BRAND}">${escapeHtml(name)}</strong>,</p>`;
-const note = text => `<p style="font-size:14px;line-height:1.6;color:#718096;margin:16px 0 0">${text}</p>`;
 const safeText = value => String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60);
 const formatWib = date => date.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'long', timeStyle: 'short' }) + ' WIB';
+
+/**
+ * Shared responsive transactional email shell.
+ * @param {object} opts
+ * @param {string} opts.preheader  Inbox preview text (hidden in body).
+ * @param {string} opts.heading    Main heading line.
+ * @param {string} opts.bodyHtml   Main body HTML (already escaped by caller).
+ * @param {object} [opts.cta]      { href, label, color } primary button.
+ * @param {string} [opts.securityHtml] Security note block.
+ * @param {string} [opts.footerNote] Extra small footer text.
+ */
+function layout({ preheader = '', heading, bodyHtml, cta, securityHtml = '', footerNote = '' }) {
+  const button = cta
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 4px"><tr><td align="center" bgcolor="${cta.color || BRAND.accent}" style="border-radius:10px"><a href="${cta.href}" style="display:inline-block;padding:14px 30px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px;letter-spacing:.2px">${escapeHtml(cta.label)}</a></td></tr></table>`
+    : '';
+  const security = securityHtml
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:22px"><tr><td style="background:${BRAND.accentSoft};border:1px solid #d6e4ff;border-radius:10px;padding:14px 16px;font-size:13px;line-height:1.6;color:${BRAND.inkSoft}">${securityHtml}</td></tr></table>`
+    : '';
+  const footerExtra = footerNote
+    ? `<p style="margin:10px 0 0;font-size:12px;line-height:1.6;color:${BRAND.inkFaint}">${footerNote}</p>`
+    : '';
+
+  return `<!doctype html>
+<html lang="id" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>${escapeHtml(heading)}</title>
+</head>
+<body style="margin:0;padding:0;background:${BRAND.page};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:${BRAND.ink};-webkit-font-smoothing:antialiased">
+<span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;max-height:0;max-width:0;overflow:hidden">${escapeHtml(preheader)}</span>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:${BRAND.page}">
+  <tr>
+    <td align="center" style="padding:28px 12px">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:560px;background:${BRAND.card};border:1px solid ${BRAND.border};border-radius:16px;overflow:hidden">
+        <!-- Header -->
+        <tr>
+          <td style="padding:22px 28px;border-bottom:1px solid ${BRAND.borderSoft}">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+              <tr>
+                <td width="40" valign="middle"><img src="${LOGO_URL}" width="36" height="36" alt="Saku Pintar" style="display:block;border-radius:9px;border:0;outline:none;text-decoration:none"></td>
+                <td valign="middle" style="padding-left:12px">
+                  <div style="font-size:16px;font-weight:700;color:${BRAND.ink};letter-spacing:.2px">Saku Pintar</div>
+                  <div style="font-size:11px;color:${BRAND.inkFaint};margin-top:1px">${BRAND.tagline}</div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <!-- Body -->
+        <tr>
+          <td style="padding:30px 28px 26px">
+            <h1 style="margin:0 0 14px;font-size:20px;line-height:1.35;color:${BRAND.ink};font-weight:700">${heading}</h1>
+            ${bodyHtml}
+            ${button}
+            ${security}
+          </td>
+        </tr>
+        <!-- Footer -->
+        <tr>
+          <td style="padding:18px 28px 24px;border-top:1px solid ${BRAND.borderSoft};background:#fafbfc">
+            <p style="margin:0;font-size:12px;line-height:1.6;color:${BRAND.inkFaint}">Email ini dikirim otomatis oleh Saku Pintar. Jangan membalas email ini.</p>
+            ${footerExtra}
+            <p style="margin:10px 0 0;font-size:11px;line-height:1.6;color:#94a3b8">Saku Pintar &bull; ${BRAND.tagline}</p>
+          </td>
+        </tr>
+      </table>
+      <p style="margin:16px 0 0;font-size:11px;color:#94a3b8">Butuh bantuan? Hubungi pengelola aplikasi melalui kanal resmi Saku Pintar.</p>
+    </td>
+  </tr>
+</table>
+</body>
+</html>`;
+}
+
+const greeting = name => `<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${BRAND.ink}">Halo <strong>${escapeHtml(safeText(name) || 'Sahabat Saku Pintar')}</strong>,</p>`;
+const paragraph = text => `<p style="margin:0 0 14px;font-size:15px;line-height:1.65;color:${BRAND.inkSoft}">${text}</p>`;
+const smallNote = text => `<p style="margin:14px 0 0;font-size:13px;line-height:1.6;color:${BRAND.inkFaint}">${text}</p>`;
 
 // --- Pure message builders. Rendering is separated from sending so a message can
 // be queued in the outbox and delivered later without holding a database lock. ---
@@ -45,13 +142,18 @@ export function buildVerificationEmail({ name, email, token }) {
   return {
     kind: 'verify_email',
     to: email,
-    subject: 'Verifikasi email Saku Pintar',
+    subject: 'Verifikasi email akun Saku Pintar kamu',
     html: layout({
-      heading: greeting(name),
-      body: `<p style="font-size:16px;line-height:1.6;margin:0 0 8px">Terima kasih telah mendaftar di Saku Pintar. Klik tombol di bawah untuk memverifikasi alamat emailmu.</p>${note(`Tautan berlaku sampai <strong>${formatWib(expiresAt)}</strong> (${hours} jam) dan hanya dapat dipakai sekali.`)}`,
+      preheader: 'Konfirmasi alamat emailmu untuk mulai memakai Saku Pintar.',
+      heading: 'Verifikasi alamat emailmu',
+      bodyHtml: greeting(name)
+        + paragraph('Terima kasih telah mendaftar di <strong>Saku Pintar</strong>. Satu langkah lagi: konfirmasi alamat email ini dengan menekan tombol di bawah.')
+        + smallNote(`Tautan berlaku sampai <strong>${formatWib(expiresAt)}</strong> (${hours} jam) dan hanya dapat dipakai sekali.`),
       cta: { href: url, label: 'Verifikasi Email' },
+      securityHtml: 'Jika kamu tidak membuat akun Saku Pintar, abaikan email ini. Tidak ada data yang dibuat tanpa konfirmasi email.',
+      footerNote: `Kalau tombol tidak berfungsi, salin tautan ini ke browser: <span style="word-break:break-all;color:${BRAND.inkFaint}">${escapeHtml(url)}</span>`,
     }),
-    text: `Halo ${safeText(name)},\n\nTerima kasih telah mendaftar di Saku Pintar. Buka tautan berikut untuk memverifikasi emailmu:\n\n${url}\n\nTautan berlaku sampai ${formatWib(expiresAt)} (${hours} jam) dan hanya dapat dipakai sekali.`,
+    text: `Halo ${safeText(name)},\n\nTerima kasih telah mendaftar di Saku Pintar. Buka tautan berikut untuk memverifikasi emailmu:\n\n${url}\n\nTautan berlaku sampai ${formatWib(expiresAt)} (${hours} jam) dan hanya dapat dipakai sekali.\n\nJika kamu tidak membuat akun, abaikan email ini.`,
   };
 }
 
@@ -62,13 +164,18 @@ export function buildPasswordResetEmail({ name, email, token }) {
   return {
     kind: 'reset_password',
     to: email,
-    subject: 'Reset password Saku Pintar',
+    subject: 'Reset password akun Saku Pintar',
     html: layout({
-      heading: greeting(name),
-      body: `<p style="font-size:16px;line-height:1.6;margin:0 0 8px">Kami menerima permintaan reset password. Klik tombol di bawah untuk membuat password baru.</p>${note(`Tautan berlaku ${minutes} menit dan hanya dapat dipakai sekali. Jika kamu tidak meminta ini, abaikan email ini.`)}`,
-      cta: { href: url, label: 'Reset Password', color: '#ef4444' },
+      preheader: 'Atur ulang password akun Saku Pintar kamu.',
+      heading: 'Atur ulang password',
+      bodyHtml: greeting(name)
+        + paragraph('Kami menerima permintaan untuk mengatur ulang password akun <strong>Saku Pintar</strong> kamu. Tekan tombol di bawah untuk membuat password baru.')
+        + smallNote(`Tautan berlaku <strong>${minutes} menit</strong> dan hanya dapat dipakai sekali.`),
+      cta: { href: url, label: 'Buat Password Baru', color: BRAND.accent },
+      securityHtml: 'Jika kamu tidak meminta reset password, abaikan email ini. Password kamu tidak akan berubah sampai tautan ini dipakai.',
+      footerNote: `Kalau tombol tidak berfungsi, salin tautan ini ke browser: <span style="word-break:break-all;color:${BRAND.inkFaint}">${escapeHtml(url)}</span>`,
     }),
-    text: `Halo ${safeText(name)},\n\nKami menerima permintaan reset password. Buka tautan berikut untuk membuat password baru:\n\n${url}\n\nTautan berlaku ${minutes} menit dan hanya dapat dipakai sekali.`,
+    text: `Halo ${safeText(name)},\n\nKami menerima permintaan reset password. Buka tautan berikut untuk membuat password baru:\n\n${url}\n\nTautan berlaku ${minutes} menit dan hanya dapat dipakai sekali. Jika kamu tidak meminta ini, abaikan email ini.`,
   };
 }
 
@@ -80,11 +187,16 @@ export function buildEmailChangeEmail({ name, email, token }) {
     to: email,
     subject: 'Konfirmasi alamat email baru Saku Pintar',
     html: layout({
-      heading: greeting(name),
-      body: `<p style="font-size:16px;line-height:1.6;margin:0 0 8px">Kami menerima permintaan mengganti alamat email akun Saku Pintar kamu ke alamat ini. Klik tombol di bawah untuk mengonfirmasi.</p>${note(`Tautan berlaku sampai <strong>${formatWib(expiresAt)}</strong> dan hanya dapat dipakai sekali. Jika kamu tidak meminta ini, abaikan email ini.`)}`,
+      preheader: 'Konfirmasi perubahan alamat email akun Saku Pintar kamu.',
+      heading: 'Konfirmasi alamat email baru',
+      bodyHtml: greeting(name)
+        + paragraph(`Kami menerima permintaan untuk mengganti alamat email akun <strong>Saku Pintar</strong> kamu ke alamat ini. Tekan tombol di bawah untuk mengonfirmasi.`)
+        + smallNote(`Tautan berlaku sampai <strong>${formatWib(expiresAt)}</strong> dan hanya dapat dipakai sekali.`),
       cta: { href: url, label: 'Konfirmasi Email Baru' },
+      securityHtml: 'Jika kamu tidak meminta perubahan ini, abaikan email ini dan segera amankan akunmu dengan mengganti password.',
+      footerNote: `Kalau tombol tidak berfungsi, salin tautan ini ke browser: <span style="word-break:break-all;color:${BRAND.inkFaint}">${escapeHtml(url)}</span>`,
     }),
-    text: `Halo ${safeText(name)},\n\nKami menerima permintaan mengganti alamat email akun Saku Pintar kamu ke alamat ini. Buka tautan berikut untuk mengonfirmasi:\n\n${url}\n\nTautan berlaku sampai ${formatWib(expiresAt)} dan hanya dapat dipakai sekali.`,
+    text: `Halo ${safeText(name)},\n\nKami menerima permintaan mengganti alamat email akun Saku Pintar kamu ke alamat ini. Buka tautan berikut untuk mengonfirmasi:\n\n${url}\n\nTautan berlaku sampai ${formatWib(expiresAt)} dan hanya dapat dipakai sekali. Jika kamu tidak meminta ini, abaikan email ini.`,
   };
 }
 
@@ -92,12 +204,17 @@ export function buildPasswordChangedEmail({ name, email }) {
   return {
     kind: 'password_changed',
     to: email,
-    subject: 'Password Saku Pintar berhasil diubah',
+    subject: 'Password akun Saku Pintar berhasil diubah',
     html: layout({
-      heading: greeting(name),
-      body: `<p style="font-size:16px;line-height:1.6;margin:0 0 8px">Password akun Saku Pintar kamu baru saja berhasil diubah.</p>${note('Jika kamu tidak merasa melakukan ini, segera reset password dan hubungi dukungan.')}`,
+      preheader: 'Password akun Saku Pintar kamu baru saja diubah.',
+      heading: 'Password berhasil diubah',
+      bodyHtml: greeting(name)
+        + paragraph('Password akun <strong>Saku Pintar</strong> kamu baru saja berhasil diubah.')
+        + smallNote('Semua perangkat lain yang masih masuk ke akunmu telah dikeluarkan untuk keamanan.'),
+      securityHtml: 'Jika kamu tidak merasa melakukan ini, segera reset password dan hubungi pengelola aplikasi. Perubahan ini tidak dapat dibatalkan.',
+      footerNote: `Dilakukan pada ${formatWib(new Date())}.`,
     }),
-    text: `Halo ${safeText(name)},\n\nPassword akun Saku Pintar kamu baru saja berhasil diubah.\n\nJika kamu tidak merasa melakukan ini, segera reset password.`,
+    text: `Halo ${safeText(name)},\n\nPassword akun Saku Pintar kamu baru saja berhasil diubah.\n\nJika kamu tidak merasa melakukan ini, segera reset password dan hubungi pengelola aplikasi.`,
   };
 }
 
@@ -107,11 +224,16 @@ export function buildWelcomeEmail({ name, email }) {
     to: email,
     subject: 'Selamat datang di Saku Pintar',
     html: layout({
-      heading: greeting(name),
-      body: `<p style="font-size:16px;line-height:1.6;margin:0 0 8px">Akunmu siap. Mulai kelola uang saku, catat pengeluaran, dan kejar target tabunganmu.</p>${note('Sudah terdaftar? Selesaikan verifikasi email lalu masuk ke aplikasi.')}`,
+      preheader: 'Akun Saku Pintar kamu sudah siap. Mulai atur uang sakumu.',
+      heading: 'Selamat datang di Saku Pintar',
+      bodyHtml: greeting(name)
+        + paragraph('Akunmu siap digunakan. Mulai kelola uang saku, catat pengeluaran, atur anggaran bulanan, dan kejar target tabunganmu — semuanya di satu tempat.')
+        + paragraph('Selesaikan verifikasi email terlebih dahulu, lalu masuk ke aplikasi untuk mulai mencatat keuanganmu.'),
       cta: { href: `${config.resend.appBaseUrl}/`, label: 'Buka Saku Pintar' },
+      securityHtml: 'Demi keamanan, jangan pernah membagikan password atau tautan verifikasi milikmu ke siapa pun.',
+      footerNote: 'Selamat bergabung!',
     }),
-    text: `Halo ${safeText(name)},\n\nAkunmu siap. Buka Saku Pintar: ${config.resend.appBaseUrl}/`,
+    text: `Halo ${safeText(name)},\n\nAkunmu siap. Selesaikan verifikasi email lalu masuk ke Saku Pintar: ${config.resend.appBaseUrl}/\n\nDemi keamanan, jangan pernah membagikan password atau tautan verifikasi milikmu.`,
   };
 }
 

@@ -7,10 +7,11 @@ import AuthGate from './AuthGate';
 import Dashboard from './Dashboard';
 import useRuntimeStatus from './useRuntimeStatus';
 import ErrorBoundary from './ErrorBoundary';
+import LocaleProvider from './locale-provider';
 
 function App() {
   const runtime = useRuntimeStatus();
-  return <AuthGate runtime={runtime}>{account => <Dashboard key={account.user.id} account={account} runtime={runtime}/>}</AuthGate>;
+  return <LocaleProvider><AuthGate runtime={runtime}>{account => <Dashboard key={account.user.id} account={account} runtime={runtime}/>}</AuthGate></LocaleProvider>;
 }
 
 const root = document.getElementById('root');

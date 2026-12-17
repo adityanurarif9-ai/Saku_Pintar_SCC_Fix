@@ -1,18 +1,63 @@
+// Central API client. Every request runs with credentials (HttpOnly session cookie)
+// and a bounded timeout so a stalled connection can never hang the UI forever.
+const DEFAULT_TIMEOUT = 12000;
+
+function friendlyMessage(status, body, fallback) {
+  if (body?.message) return body.message;
+  if (status === 400) return 'Permintaan tidak valid. Periksa data yang kamu masukkan.';
+  if (status === 401) return 'Sesi berakhir. Silakan masuk kembali.';
+  if (status === 403) return 'Kamu tidak punya akses untuk tindakan ini.';
+  if (status === 404) return 'Data tidak ditemukan.';
+  if (status === 409) return 'Data sudah ada atau konflik, coba lagi.';
+  if (status === 429) return 'Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.';
+  if (status === 500) return 'Terjadi kesalahan server. Coba lagi sebentar.';
+  if (status === 502 || status === 503) return 'Layanan sedang tidak tersedia. Coba lagi sebentar.';
+  return fallback || 'Permintaan gagal.';
+}
+
 const request = async (path, options = {}) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeout || 10000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeout || DEFAULT_TIMEOUT);
   try {
     const isForm = options.body instanceof FormData;
-    const response = await fetch(path, { ...options, credentials: 'include', headers: { ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) }, signal: controller.signal });
+    let response;
+    try {
+      response = await fetch(path, {
+        ...options,
+        credentials: 'include',
+        headers: { ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) },
+        signal: controller.signal,
+      });
+    } catch (networkError) {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const error = new Error(timedOut
+        ? 'Koneksi terlalu lambat. Periksa jaringanmu lalu coba lagi.'
+        : offline ? 'Kamu sedang offline. Sambungkan ke internet lalu coba lagi.' : 'Tidak dapat terhubung ke server. Periksa koneksi lalu coba lagi.');
+      error.code = timedOut ? 'TIMEOUT' : offline ? 'OFFLINE' : 'NETWORK_ERROR';
+      error.network = true;
+      throw error;
+    }
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) { const error = new Error(body.message || 'Request gagal.'); error.status = response.status; error.errors = body.errors; error.code = body.code; throw error; }
+    if (!response.ok || body.success === false) {
+      const error = new Error(friendlyMessage(response.status, body));
+      error.status = response.status;
+      error.errors = body.errors;
+      error.code = body.code;
+      throw error;
+    }
     return body.data;
   } finally { clearTimeout(timer); }
 };
+
 export const api = {
-  me: () => request('/api/auth/me'), login: (email, password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  register: (email, password, name) => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password, name }) }), logout: () => request('/api/auth/logout', { method: 'POST' }),
-  wallet: () => request('/api/wallet/summary'), adminMembers: () => request('/api/admin/users'), runtimeStatus: () => request('/api/runtime/status'),
+  me: (signal) => request('/api/auth/me', signal ? { signal } : {}),
+  login: (email, password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  register: (email, password, name) => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password, name }) }),
+  logout: () => request('/api/auth/logout', { method: 'POST' }),
+  wallet: () => request('/api/wallet/summary'),
+  adminMembers: () => request('/api/admin/users'),
+  runtimeStatus: (signal) => request('/api/runtime/status', signal ? { signal } : {}),
   setMaintenance: (enabled, message) => request('/api/admin/maintenance', { method: 'PUT', body: JSON.stringify({ enabled, message }) }),
   forgotPassword: email => request('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   resetPassword: (password, token) => request('/api/auth/reset-password', { method: 'POST', body: JSON.stringify({ password, token }) }),
@@ -27,5 +72,6 @@ export const api = {
   createGoal: data => request('/api/savings/goals', { method: 'POST', body: JSON.stringify(data) }),
   transferSavings: data => request('/api/savings/transfer', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(data) }),
   mutate: (kind, data, idempotencyKey = crypto.randomUUID()) => request(`/api/wallet/${kind}`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(data) }),
+  deleteAccount: ({ password }) => request('/api/users/me', { method: 'DELETE', body: JSON.stringify({ password }) }),
 };
 export default request;

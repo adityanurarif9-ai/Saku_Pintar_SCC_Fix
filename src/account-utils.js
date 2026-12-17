@@ -4,7 +4,9 @@ export function ownedAvatar(path, userId) { return typeof path === 'string' && p
 export function validateNewPassword(current, next, confirm) {
   if (!current) return 'Isi password saat ini.';
   if (next.length < 8 || next.length > 128) return 'Password baru harus 8 sampai 128 karakter.';
-  if (current === next) return 'Password baru harus berbeda dari password saat ini.';
+  // Frontend pre-check: password baru tidak boleh sama dengan current input.
+  // Validasi full (membandingkan ke database) dilakukan di backend.
+  if (current.trim().toLowerCase() === next.trim().toLowerCase()) return 'Password baru harus berbeda dari password saat ini.';
   if (next !== confirm) return 'Konfirmasi password baru belum sama.';
   return '';
 }

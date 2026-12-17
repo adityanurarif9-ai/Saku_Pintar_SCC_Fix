@@ -40,6 +40,26 @@ app.use(helmet());
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
+// CSRF mitigation for cookie-based auth: same-site cookie + reject cross-origin
+// state-changing requests whose Origin does not match the app's own host.
+const allowedOrigins = [
+  ...String(config.corsOrigin || '').split(',').map(value => value.trim()).filter(Boolean),
+  config.resend.appBaseUrl,
+  config.appUrl,
+].filter(Boolean);
+app.use((req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.get('origin');
+  if (!origin) return next(); // non-browser clients / same-origin form posts without Origin
+  try {
+    const originUrl = new URL(origin);
+    const host = req.get('host');
+    if (host && originUrl.host === host) return next();
+    if (allowedOrigins.some(allowed => { try { return new URL(allowed).origin === originUrl.origin; } catch { return false; } })) return next();
+  } catch { /* fall through to reject */ }
+  return res.status(403).json({ success: false, message: 'Permintaan lintas asal ditolak.', code: 'csrf_origin', errors: [] });
+});
+
 const response = (res, data, message = 'Request berhasil', status = 200) => res.status(status).json({ success: true, message, data });
 const failure = (res, message, status = 400, errors = [], code = '') => {
   const payload = { success: false, message, errors };
@@ -251,15 +271,24 @@ app.post('/api/auth/reset-password', async (req, res) => {
 });
 app.post('/api/auth/change-password', requireUser, async (req, res) => {
   const { current, new: newPassword } = req.body || {};
-  if (!current || !newPassword || newPassword.length < 8) return failure(res, 'Data tidak valid.');
+  if (typeof current !== 'string' || !current) return failure(res, 'Password saat ini diperlukan.', 400, [], 'current_password_required');
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) return failure(res, 'Password baru harus 8 sampai 128 karakter.', 400, [], 'weak_password');
   try {
     const user = await pool.query('SELECT * FROM users WHERE id=$1', [req.user.id]);
-    if (!(await bcrypt.compare(current, user.rows[0].password_hash))) return failure(res, 'Password salah.');
+    const storedHash = user.rows[0]?.password_hash;
+    if (!storedHash) return failure(res, 'Akun tidak memiliki password.', 400);
+    // Validate the current password against the stored hash. Never compare the
+    // two frontend inputs directly: the database is the source of truth.
+    if (!(await bcrypt.compare(current, storedHash))) return failure(res, 'Password saat ini salah.', 401, [], 'invalid_current_password');
+    // New password must actually differ from the current one. Compare against the
+    // stored hash, not against the raw `current` input.
+    if (await bcrypt.compare(newPassword, storedHash)) return failure(res, 'Password baru harus berbeda dari password saat ini.', 400, [], 'same_password');
     const currentHash = httpUtil.hash(req.cookies.saku_session);
     const outboxId = await transaction(async client => {
       await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(newPassword, 12), req.user.id]);
       // Keep the current session, end every other device.
       await client.query('DELETE FROM user_sessions WHERE user_id=$1 AND token_hash <> $2', [req.user.id, currentHash]);
+      await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [req.user.id, 'auth.password_changed', JSON.stringify({})]);
       return enqueueEmail(client, {
         payload: buildPasswordChangedEmail({ name: user.rows[0].display_name, email: user.rows[0].email }),
         userId: req.user.id,
@@ -375,6 +404,66 @@ app.put('/api/users/me', requireUser, async (req, res) => { const { display_name
 app.post('/api/users/me/avatar', requireUser, upload.single('photo'), async (req, res) => { if (!req.file || !signatureOk(req.file.mimetype, req.file.buffer)) return failure(res, 'File avatar tidak valid.', 400); const ext = AVATAR_EXT[req.file.mimetype], filename = `${randomUUID()}.${ext}`, relative = `${req.user.id}/${filename}`, target = avatarFile(req, filename); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, req.file.buffer, { flag: 'wx' }); const old = await pool.query('SELECT avatar_path FROM users WHERE id=$1', [req.user.id]); await pool.query('UPDATE users SET avatar_path=$1,avatar_style=COALESCE($2,avatar_style) WHERE id=$3', [relative, req.body.style || null, req.user.id]); if (old.rows[0]?.avatar_path) await fs.rm(path.join(avatarDir, old.rows[0].avatar_path.split('/').slice(1).join('/')), { force: true }); response(res, { avatar_url: `/api/users/me/avatar?t=${Date.now()}`, avatar_path: relative }, 'Avatar tersimpan.'); });
 app.delete('/api/users/me/avatar', requireUser, async (req, res) => { try { await pool.query('UPDATE users SET avatar_path=NULL,avatar_style=$1 WHERE id=$2', ['blue', req.user.id]); response(res, null, 'Avatar dihapus.'); } catch (error) { failure(res, 'Gagal menghapus avatar.'); } });
 app.get('/api/users/me/avatar', requireUser, async (req, res) => { try { const user = await pool.query('SELECT avatar_path FROM users WHERE id=$1', [req.user.id]); if (!user.rows[0]?.avatar_path) return failure(res, 'Avatar tidak ditemukan.', 404); const relative = user.rows[0].avatar_path; const file = path.join(config.storagePath, 'avatars', relative); const type = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }[path.extname(file).toLowerCase()]; if (!type) return failure(res, 'Avatar tidak valid.', 404); res.type(type).send(await fs.readFile(file)); } catch (error) { if (error.code === 'ENOENT') return failure(res, 'Avatar tidak ditemukan.', 404); failure(res, 'Gagal memuat avatar.', 500); } });
+
+// Permanently delete the authenticated user's own account (destructive).
+// Requires the current password to re-authenticate. The user id is taken ONLY from
+// the authenticated session; the request body is never trusted for identity.
+// Everything runs in one transaction: sessions, tokens, financial data, goals,
+// budgets, notifications and preferences are removed via ON DELETE CASCADE.
+app.delete('/api/users/me', requireUser, async (req, res) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || !password) return failure(res, 'Password saat ini diperlukan untuk menghapus akun.', 400, [], 'password_required');
+  try {
+    const userResult = await pool.query('SELECT id,email,display_name,password_hash,avatar_path,role FROM users WHERE id=$1', [req.user.id]);
+    const account = userResult.rows[0];
+    if (!account) return failure(res, 'Akun sudah tidak ada.', 404, [], 'account_missing');
+    // Re-authenticate against the stored hash.
+    if (!account.password_hash || !(await bcrypt.compare(password, account.password_hash))) {
+      return failure(res, 'Password salah. Penghapusan akun dibatalkan.', 401, [], 'invalid_password');
+    }
+    // Collect any avatar file path to remove after the transaction commits.
+    const avatarRelative = account.avatar_path || null;
+    await transaction(async client => {
+      // Lock the row so a concurrent duplicate delete cannot double-apply.
+      const locked = await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
+      if (!locked.rowCount) return; // already deleted by another concurrent request
+      // Remove dependent rows explicitly (ON DELETE CASCADE covers most, but a few
+      // tables use RESTRICT such as transaction_reversals.wallet_transactions).
+      await client.query('DELETE FROM transaction_reversals WHERE user_id=$1 OR transaction_id IN (SELECT id FROM wallet_transactions WHERE user_id=$1)', [req.user.id]);
+      await client.query('DELETE FROM wallet_transactions WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM savings_goals WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM budgets WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM notifications WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM user_sessions WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM auth_tokens WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM user_preferences WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM wallet_accounts WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM email_outbox WHERE user_id=$1', [req.user.id]);
+      // Minimal, anonymised audit trail: keep the action without personal data.
+      await client.query("INSERT INTO audit_logs(user_id,action,data) VALUES(NULL,$1,$2)", ['account.deleted', JSON.stringify({ deleted: true })]);
+      await client.query('DELETE FROM users WHERE id=$1', [req.user.id]);
+    });
+    // Avatar cleanup: only after the DB transaction succeeded. Restrict the path to
+    // the user's own storage folder so a crafted path can never escape it.
+    if (avatarRelative) {
+      const safe = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i.test(avatarRelative);
+      if (safe) {
+        const avatarRoot = path.join(config.storagePath, 'avatars');
+        const file = path.resolve(avatarRoot, avatarRelative);
+        if (file.startsWith(avatarRoot + path.sep)) {
+          await fs.rm(file, { force: true }).catch(() => {});
+          // Remove the now-empty per-user folder (non-recursive; only if empty).
+          await fs.rm(path.dirname(file), { recursive: false, force: true }).catch(() => {});
+        }
+      }
+    }
+    res.clearCookie('saku_session', { httpOnly: true, sameSite: 'lax', secure: config.nodeEnv === 'production' });
+    response(res, { deleted: true }, 'Akun berhasil dihapus.');
+  } catch (error) {
+    logger.error({ err: error.message, userId: req.user?.id }, 'Gagal menghapus akun');
+    failure(res, 'Gagal menghapus akun.', 500);
+  }
+});
 
 // Admin endpoints
 app.get('/api/admin/users', requireAdmin, async (req, res) => { const result = await pool.query('SELECT id,display_name,email,role,created_at FROM users ORDER BY created_at DESC'); response(res, result.rows); });
