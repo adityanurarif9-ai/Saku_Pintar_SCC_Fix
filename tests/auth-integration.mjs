@@ -469,6 +469,75 @@ test('FLOW C: forgot-password cooldown does not issue a second token within 60 s
   assert.equal(active.rows[0].n, 1, 'only one active reset token at a time');
 });
 
+test('FLOW C: concurrent forgot-password requests issue exactly one token (no duplicate link)', async () => {
+  const user = await createUser();
+  await Promise.all([
+    makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } }),
+    makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } }),
+  ]);
+  const active = await pool.query(
+    "SELECT count(*)::int AS n FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL",
+    [user.id]
+  );
+  assert.equal(active.rows[0].n, 1, 'two simultaneous requests must not create two live links');
+});
+
+test('FLOW C: latest reset request wins and older link is deactivated', async () => {
+  const user = await createUser();
+  await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
+  const firstToken = await rawTokenFromOutbox(user.id, 'reset_password');
+
+  // Age first token past cooldown. Second request must create a fresh token and revoke
+  // first one, not leave two live reset links.
+  await pool.query(
+    "UPDATE auth_tokens SET created_at = now() - interval '2 minutes' WHERE token_hash=$1",
+    [crypto.createHash('sha256').update(firstToken).digest('hex')]
+  );
+  await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
+  const secondToken = await rawTokenFromOutbox(user.id, 'reset_password');
+  assert.notEqual(secondToken, firstToken, 'accepted request creates a new token');
+
+  const oldLink = await makeClient().request('/api/auth/reset-password', {
+    method: 'POST', body: { token: firstToken, password: 'OldLinkMustFail456!' },
+  });
+  assert.equal(oldLink.status, 400);
+  assert.equal(oldLink.body.code, 'used_reset_token');
+
+  const latest = await makeClient().request('/api/auth/reset-password', {
+    method: 'POST', body: { token: secondToken, password: 'LatestLinkWorks456!' },
+  });
+  assert.equal(latest.status, 200, 'latest received link must work');
+  const row = await pool.query('SELECT password_hash FROM users WHERE id=$1', [user.id]);
+  assert.equal(await bcrypt.compare('LatestLinkWorks456!', row.rows[0].password_hash), true);
+
+  const pending = await pool.query(
+    "SELECT count(*)::int AS n FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL",
+    [user.id]
+  );
+  assert.equal(pending.rows[0].n, 0, 'successful reset deactivates every remaining link');
+
+  // A consumed token must not block a fresh request inside the 60-second window.
+  await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: user.email } });
+  const replacementToken = await rawTokenFromOutbox(user.id, 'reset_password');
+  assert.notEqual(replacementToken, secondToken, 'used token does not suppress a new reset request');
+});
+
+test('FLOW C: several accounts each get an independent, working reset link', async () => {
+  const accounts = await Promise.all([createUser(), createUser(), createUser()]);
+  const tokens = [];
+  for (const account of accounts) {
+    await makeClient().request('/api/auth/forgot-password', { method: 'POST', body: { email: account.email } });
+    tokens.push(await rawTokenFromOutbox(account.id, 'reset_password'));
+  }
+  for (let index = 0; index < accounts.length; index += 1) {
+    const res = await makeClient().request('/api/auth/reset-password', {
+      method: 'POST', body: { token: tokens[index], password: `MultiAccountPass${index}456!` },
+    });
+    assert.equal(res.status, 200, `account ${index} resets with its own token`);
+    assert.equal((await login(makeClient(), accounts[index].email, `MultiAccountPass${index}456!`)).status, 200);
+  }
+});
+
 // ===========================================================================
 // FLOW D — CHANGE EMAIL
 // ===========================================================================

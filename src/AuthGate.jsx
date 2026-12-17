@@ -14,11 +14,17 @@ import { trace, traceError } from './diagnostics';
 function readDeepLink() {
   if (typeof window === 'undefined') return { recovery: false, verification: false, emailChange: false, token: '' };
   const params = new URLSearchParams(window.location.search);
+  const recovery = params.has('recovery');
+  const urlToken = params.get('token') || '';
+  // Keep the token only in this tab's session storage so refresh does not destroy
+  // the reset flow after the raw token is removed from the address bar.
+  if (recovery && urlToken) window.sessionStorage.setItem('saku_recovery_token', urlToken);
+  const storedToken = recovery ? window.sessionStorage.getItem('saku_recovery_token') || '' : '';
   return {
-    recovery: params.has('recovery'),
+    recovery,
     verification: params.has('verification'),
     emailChange: params.has('email-change'),
-    token: params.get('token') || '',
+    token: urlToken || storedToken,
   };
 }
 
@@ -151,7 +157,7 @@ export default function AuthGate({ children, runtime }) {
   //    The reset screen stays mounted after a successful reset so the user sees the
   //    success state and can navigate to login themselves; we only drop the raw
   //    token from memory once it has been consumed.
-  if (recovery) return <AuthScreen key="reset" recovery resetToken={recoveryToken} onRecovered={() => { setRecoveryToken(''); }} onExit={() => { setRecovery(false); setRecoveryToken(''); window.history.replaceState({}, '', '/'); }} />;
+  if (recovery) return <AuthScreen key="reset" recovery resetToken={recoveryToken} onRecovered={() => { window.sessionStorage.removeItem('saku_recovery_token'); setRecoveryToken(''); window.history.replaceState({}, '', '/'); }} onExit={() => { window.sessionStorage.removeItem('saku_recovery_token'); setRecovery(false); setRecoveryToken(''); window.history.replaceState({}, '', '/'); }} />;
   if (verification) return <div className="app-shell auth-shell"><main className="auth-main"><section className="auth-card"><h1>{verificationState === 'loading' ? 'Memverifikasi email…' : verificationState === 'success' ? 'Email terverifikasi' : 'Verifikasi gagal'}</h1><p role={verificationState === 'error' ? 'alert' : 'status'} className={verificationState === 'error' ? 'auth-error' : 'auth-message'}>{verificationMessage}</p>{verificationState !== 'loading' && <button className="full-button" onClick={() => { window.history.replaceState({}, '', '/'); setVerification(false); }}>Masuk</button>}</section></main></div>;
   if (emailChange) return <div className="app-shell auth-shell"><main className="auth-main"><section className="auth-card"><h1>{emailChangeState === 'loading' ? 'Mengonfirmasi email…' : emailChangeState === 'success' ? 'Email diperbarui' : 'Konfirmasi gagal'}</h1><p role={emailChangeState === 'error' ? 'alert' : 'status'} className={emailChangeState === 'error' ? 'auth-error' : 'auth-message'}>{emailChangeMessage}</p>{emailChangeState !== 'loading' && <button className="full-button" onClick={() => { window.history.replaceState({}, '', '/'); setEmailChange(false); }}>Masuk</button>}</section></main></div>;
 

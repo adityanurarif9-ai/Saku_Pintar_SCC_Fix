@@ -232,12 +232,19 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       const user = await client.query('SELECT id,email,display_name FROM users WHERE lower(email)=lower($1) FOR UPDATE', [email.trim()]);
       if (!user.rowCount) return null;
       const u = user.rows[0];
-      // Cooldown: ignore a repeat request within 60 seconds (duplicate protection).
-      const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND created_at > now() - interval '60 seconds' LIMIT 1", [u.id]);
+      // Suppress accidental duplicate clicks briefly. After cooldown, accepted requests
+      // get a fresh token and revoke older pending links in this same transaction.
+      const recent = await client.query("SELECT 1 FROM auth_tokens WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL AND created_at > now() - interval '60 seconds' LIMIT 1", [u.id]);
       if (recent.rowCount) return null;
-      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL", [u.id]);
+      // Every accepted request gets a fresh token. Revoke older tokens only after the
+      // user row lock serializes this request, then insert the new token in this same
+      // transaction. Only the newest delivered link remains valid.
       const token = generateSecureToken();
       const tokenHash = httpUtil.hash(token);
+      await client.query(
+        "UPDATE auth_tokens SET used_at=clock_timestamp() WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL",
+        [u.id]
+      );
       await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'reset_password',$2,now()+($3 * interval '1 minute'),'pending')", [u.id, tokenHash, config.resend.passwordResetTtlMinutes]);
       const outboxId = await enqueueEmail(client, {
         payload: buildPasswordResetEmail({ name: u.display_name, email: u.email, token }),
@@ -262,6 +269,14 @@ app.post('/api/auth/reset-password', async (req, res) => {
       // Lock the token row for the whole transaction so two concurrent submits (or a
       // double-click) can only ever consume it once. The lock also makes the
       // used_at / expires_at checks below authoritative for the whole COMMIT.
+      // Lock user first, matching forgot-password's lock order. This prevents a
+      // reset request racing a new-token request into a PostgreSQL deadlock.
+      const tokenOwner = await client.query(
+        "SELECT user_id FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password'",
+        [tokenHash]
+      );
+      if (!tokenOwner.rowCount) throw new AppError('Token reset password tidak valid.', 400, [], 'invalid_reset_token');
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [tokenOwner.rows[0].user_id]);
       const tokenRow = await client.query(
         "SELECT id, user_id, used_at, (expires_at <= clock_timestamp()) AS expired FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password' FOR UPDATE",
         [tokenHash]
@@ -273,9 +288,10 @@ app.post('/api/auth/reset-password', async (req, res) => {
       if (row.expired) throw new AppError('Token reset password telah kedaluwarsa.', 400, [], 'expired_reset_token');
       const hashed = await bcrypt.hash(password, 12);
       await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, row.user_id]);
-      // Mark used and revoke sessions in the same COMMIT as the password update, so a
-      // run that fails halfway can never leave a consumed token with an old password.
-      await client.query('UPDATE auth_tokens SET used_at=clock_timestamp() WHERE id=$1', [row.id]);
+      // Consume the validated token AND deactivate every other pending reset link for
+      // this user in the same COMMIT as the password update: a run that fails halfway can
+      // never leave a consumed token with an old password, and no older email stays live.
+      await client.query("UPDATE auth_tokens SET used_at=clock_timestamp() WHERE user_id=$1 AND kind='reset_password' AND used_at IS NULL", [row.user_id]);
       await client.query('DELETE FROM user_sessions WHERE user_id=$1', [row.user_id]);
       await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [row.user_id, 'auth.password_reset', JSON.stringify({})]);
       const changed = await client.query('SELECT email,display_name FROM users WHERE id=$1', [row.user_id]);
