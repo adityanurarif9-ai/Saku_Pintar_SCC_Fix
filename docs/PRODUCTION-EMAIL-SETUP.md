@@ -5,6 +5,8 @@ Set environment backend berikut di Coolify (service backend saja):
 ```env
 NODE_ENV=production
 RESEND_API_KEY=re_...
+# Dedicated secret. Keep stable across SESSION_SECRET rotations.
+EMAIL_TOKEN_KEY=<random-secret-at-least-32-chars>
 EMAIL_FROM="Saku Pintar <noreply@mail.flexbox.web.id>"
 EMAIL_REPLY_TO=support@DOMAIN-PRODUKSI
 APP_BASE_URL=https://DOMAIN-PRODUKSI
@@ -27,7 +29,7 @@ Jangan set `RESEND_API_KEY` pada frontend service. Backend perlu outbound HTTPS 
 1. Set production PostgreSQL connection (DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD).
 2. Set `APP_BASE_URL` ke URL HTTPS canonical.
 3. Set CORS origin ke frontend production.
-4. Jalankan migration `npm run db:migrate` terhadap DB production (aman di DB existing; menerapkan `005_email_outbox.sql`).
+4. Jalankan migration `npm run db:migrate` terhadap DB production (aman di DB existing; menerapkan `005_email_outbox.sql` dan `006_email_delivery_hardening.sql`).
 5. Cek `GET /api/health`.
 6. Buat akun test dan cek Resend Logs serta inbox Gmail.
 7. Uji verification, expired/reused token, forgot password, reset, dan session revocation.
