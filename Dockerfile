@@ -6,7 +6,9 @@ WORKDIR /app
 # All runtime dependencies are pure JS, so no C toolchain (python3/make/g++/git)
 # is required. Skipping it keeps the build fast on a small 2 vCPU VPS.
 COPY package.json package-lock.json* ./
-RUN npm ci --no-audit --no-fund
+# --include=dev is explicit: the build environment may set NODE_ENV=production,
+# which would otherwise make npm ci skip devDependencies and break `vite build`.
+RUN npm ci --include=dev --no-audit --no-fund
 
 COPY . .
 RUN npm run build
@@ -17,7 +19,7 @@ FROM node:22-alpine AS dependencies
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev --no-audit --no-fund
+RUN npm ci --omit=dev --include=prod --no-audit --no-fund
 
 # Stage 3: Production runtime
 FROM node:22-alpine AS runtime
