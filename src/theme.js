@@ -1,67 +1,41 @@
-// Centralised theme management for Saku Pintar.
-// Three modes: light | dark | system. Persisted to localStorage so the theme is
-// applied before React renders (no white flash) and survives reloads / restarts.
-const STORAGE_KEY = 'sakupintar:theme:v1';
-const VALID = ['light', 'dark', 'system'];
-const mediaQuery = '(prefers-color-scheme: dark)';
+// SakuPintar ships a single Light theme.
+//
+// Dark mode was removed: there is no theme switcher, no `data-theme` attribute and
+// no `prefers-color-scheme` detection any more. This module only makes sure the
+// document is pinned to Light Mode (so native controls — inputs, scrollbars,
+// autofill — also render light) and migrates any stored dark-mode preference from
+// earlier versions to the light default.
 
-function safeGet() {
-  try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
-}
-function safeSet(value) {
-  try { localStorage.setItem(STORAGE_KEY, value); return true; } catch { return false; }
-}
+// Key used by the removed theme switcher. Kept here only so legacy values can be
+// cleaned up; the value is never read to decide a theme.
+const LEGACY_STORAGE_KEY = 'sakupintar:theme:v1';
+const LIGHT_BACKGROUND = '#ffffff';
 
-export function getStoredTheme() {
-  const stored = safeGet();
-  return VALID.includes(stored) ? stored : 'system';
-}
-
-export function systemPrefersDark() {
-  try { return window.matchMedia(mediaQuery).matches; } catch { return false; }
-}
-
-export function resolveTheme(mode) {
-  if (mode === 'dark') return 'dark';
-  if (mode === 'light') return 'light';
-  return systemPrefersDark() ? 'dark' : 'light';
-}
-
-export function applyTheme(mode = getStoredTheme()) {
-  const resolved = resolveTheme(mode);
+export function applyLightTheme() {
+  if (typeof document === 'undefined') return 'light';
   const root = document.documentElement;
-  root.dataset.theme = resolved;
-  root.dataset.themeMode = mode;
-  root.style.colorScheme = resolved;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0b1220' : '#ffffff');
-  return resolved;
-}
-
-export function setThemeMode(mode) {
-  if (!VALID.includes(mode)) mode = 'system';
-  safeSet(mode);
-  return applyTheme(mode);
+  if (!root) return 'light';
+  // Drop any theme attributes a cached/older build may have left behind.
+  delete root.dataset.theme;
+  delete root.dataset.themeMode;
+  root.style.colorScheme = 'light';
+  const meta = document.querySelector && document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', LIGHT_BACKGROUND);
+  return 'light';
 }
 
 /**
- * Subscribe to OS-level colour scheme changes. Returns an unsubscribe function.
- * When mode is 'system' the DOM is updated live; light/dark stay pinned.
+ * Remove a stored dark-mode preference from previous releases.
+ * Safe to call on every boot: it never throws (private mode / blocked storage) and
+ * never touches account, wallet or language data.
  */
-export function watchSystemTheme() {
-  let mq;
-  try { mq = window.matchMedia(mediaQuery); } catch { return () => {}; }
-  const onChange = () => { if (getStoredTheme() === 'system') applyTheme('system'); };
-  if (mq.addEventListener) mq.addEventListener('change', onChange);
-  else if (mq.addListener) mq.addListener(onChange);
-  return () => {
-    if (mq.removeEventListener) mq.removeEventListener('change', onChange);
-    else if (mq.removeListener) mq.removeListener(onChange);
-  };
+export function clearStoredThemePreference() {
+  try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch { /* storage may be blocked */ }
+  return 'light';
 }
 
 // Apply as early as this module is imported (guards against SSR / tests).
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
-  applyTheme();
-  watchSystemTheme();
+  clearStoredThemePreference();
+  applyLightTheme();
 }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" style="color-scheme: light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
@@ -30,6 +30,25 @@
   </head>
   <body>
     <div id="root"><div role="status" style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#f7f9fc;color:#2860f5;font:14px Arial,sans-serif"><img src="/icons/icon-192.png" width="80" height="80" alt="" style="border-radius:20px" /><strong>Memuat SakuPintar…</strong><span style="font-size:12px;color:#7183a3">Menyiapkan aplikasi untukmu.</span></div></div>
+    <script>
+      // Boot watchdog: if React has not mounted after 12s the module graph failed to
+      // load (e.g. a stale dev-server import). Show an actionable message instead of
+      // spinning forever. Never leaks tokens/cookies/passwords.
+      (function () {
+        var root = document.getElementById('root');
+        if (!root) return;
+        var mounted = false;
+        var observer = new MutationObserver(function () {
+          if (root.getAttribute('data-saku-mounted') === '1') { mounted = true; observer.disconnect(); }
+        });
+        observer.observe(root, { attributes: true, childList: true, subtree: true });
+        setTimeout(function () {
+          if (mounted) return;
+          if (root.getAttribute('data-saku-mounted') === '1') return;
+          root.innerHTML = '<main class="app-shell auth-shell"><section class="auth-card"><h1>Gagal memuat aplikasi</h1><p class="auth-error" role="alert">Aplikasi tidak dapat dimuat. Coba muat ulang. Jika terus terjadi, bersihkan cache situs atau restart dev server.</p><button class="full-button" onclick="location.reload()">Muat ulang</button></section></main>';
+        }, 12000);
+      })();
+    </script>
     <noscript><p>SakuPintar membantu mencatat pemasukan, pengeluaran, dan tabungan. Aktifkan JavaScript untuk memakai aplikasi, atau <a href="/tentang.html">kenali fitur SakuPintar</a>.</p></noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>

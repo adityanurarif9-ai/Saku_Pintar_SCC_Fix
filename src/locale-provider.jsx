@@ -4,7 +4,7 @@ import React, { useEffect } from 'react';
 import id from './locales/id/index.json';
 import en from './locales/en/index.json';
 import ja from './locales/ja/index.json';
-import { applyTheme } from './theme';
+import { applyLightTheme } from './theme';
 
 export const SUPPORTED_LANGUAGES = ['id', 'en', 'ja'];
 export const LANGUAGE_LABELS = { id: 'Bahasa Indonesia', en: 'English', ja: '日本語' };
@@ -33,8 +33,9 @@ i18n.use(initReactI18next).init({
 
 if (typeof document !== 'undefined') document.documentElement.lang = i18n.language || 'id';
 
-// Apply the persisted theme as soon as the app boots (also done in theme.js).
-applyTheme();
+// Pin the document to the single Light theme as soon as the app boots (also done
+// in theme.js). There is no dark mode and nothing to persist.
+applyLightTheme();
 
 export default function LocaleProvider({ children }) {
   useEffect(() => { i18n.changeLanguage(getStoredLanguage()); }, []);

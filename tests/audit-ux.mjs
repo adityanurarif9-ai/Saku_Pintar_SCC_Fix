@@ -17,27 +17,29 @@ test('password change only rejects a new password equal to the current one', asy
   assert.ok(validateNewPassword('12345678', ' 12345678 ', ' 12345678 '));
 });
 
-test('theme module exports light/dark/system helpers', async () => {
-  // theme.js reads/writes document.dataset and localStorage; stub them.
-  const store = new Map();
+test('light theme is pinned and has no dark mode helpers', async () => {
+  // theme.js touches document.documentElement and localStorage; stub them.
+  const store = new Map([['sakupintar:theme:v1', 'dark']]);
   globalThis.localStorage = {
     getItem: k => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
     removeItem: k => store.delete(k),
   };
-  globalThis.document = { documentElement: { dataset: {}, style: {} }, querySelector: () => null };
-  globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  globalThis.document = {
+    documentElement: { dataset: { theme: 'dark', themeMode: 'dark' }, style: { colorScheme: 'dark' } },
+    querySelector: () => ({ setAttribute() {} }),
+  };
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
   const t = await import('../src/theme.js');
-  assert.ok(typeof t.setThemeMode === 'function');
-  assert.ok(typeof t.getStoredTheme === 'function');
-  assert.ok(typeof t.systemPrefersDark === 'function');
-  assert.equal(t.setThemeMode('dark'), 'dark');
-  assert.equal(t.getStoredTheme(), 'dark');
-  assert.equal(t.setThemeMode('light'), 'light');
-  assert.equal(t.getStoredTheme(), 'light');
-  // setThemeMode resolves 'system' to the OS theme; the stored choice stays 'system'.
-  t.setThemeMode('system');
-  assert.equal(t.getStoredTheme(), 'system');
+  assert.ok(typeof t.applyLightTheme === 'function');
+  assert.equal(t.setThemeMode, undefined);
+  assert.equal(t.getStoredTheme, undefined);
+  assert.equal(t.systemPrefersDark, undefined);
+  assert.equal(t.applyLightTheme(), 'light');
+  assert.equal(t.clearStoredThemePreference(), 'light');
+  assert.equal(store.has('sakupintar:theme:v1'), false);
+  assert.equal(globalThis.document.documentElement.dataset.theme, undefined);
+  assert.equal(globalThis.document.documentElement.style.colorScheme, 'light');
 });
 
 test('i18n dictionaries exist for id/en/ja and share the same keys', () => {
@@ -46,20 +48,24 @@ test('i18n dictionaries exist for id/en/ja and share the same keys', () => {
   const keys = object => Object.keys(object).sort().join(',');
   assert.equal(keys(id), keys(en));
   assert.equal(keys(id), keys(ja));
-  assert.equal(id.settingsTheme, 'Tema');
-  assert.equal(en.settingsTheme, 'Theme');
-  assert.equal(ja.settingsTheme, 'テーマ');
+  // Theme keys were removed with dark mode; language keys stay.
+  assert.equal(id.settingsTheme, undefined);
+  assert.equal(en.settingsTheme, undefined);
+  assert.equal(ja.settingsTheme, undefined);
+  assert.ok(id.settingsLanguage && en.settingsLanguage && ja.settingsLanguage);
   // locale-provider declares exactly the three supported languages.
   const provider = readFileSync(new URL('../src/locale-provider.jsx', import.meta.url), 'utf8');
   assert.match(provider, /SUPPORTED_LANGUAGES = \['id', 'en', 'ja'\]/);
 });
 
-test('styles define the three responsive breakpoints and a dark-mode block', () => {
+test('styles define the three responsive breakpoints and no dark-mode block', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /@media \(max-width: 767px\)/);
   assert.match(css, /@media \(min-width: 768px\) and \(max-width: 1023px\)/);
   assert.match(css, /@media \(min-width: 1024px\)/);
-  assert.match(css, /:root\[data-theme="dark"\]/);
+  assert.doesNotMatch(css, /data-theme="dark"/);
+  assert.doesNotMatch(css, /color-scheme:\s*dark/);
+  assert.match(css, /:root\s*\{[^}]*color-scheme:\s*light/);
   assert.doesNotMatch(css, /filter:\s*invert\(/);
 });
 
