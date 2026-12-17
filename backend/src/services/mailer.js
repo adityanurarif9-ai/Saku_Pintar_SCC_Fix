@@ -8,8 +8,14 @@ if (!resend) logger.warn({ module: 'mailer' }, 'RESEND_API_KEY kosong; pengirima
 /**
  * A placeholder or absent key means the provider is not wired up yet. Delivery is
  * reported as `skipped` instead of pretending an email was sent.
+ *
+ * When NODE_ENV=test we deliberately report the provider as unavailable so the
+ * integration suite never fires real Resend calls: the outbox row (which carries
+ * the token) is still written, so the tests can read the exact link a user would
+ * receive without sending a real message.
  */
 export function isProviderConfigured() {
+  if (config.nodeEnv === 'test') return false;
   return Boolean(resend) && !/^replace-with/i.test(config.resend.apiKey || '');
 }
 

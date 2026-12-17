@@ -66,13 +66,16 @@ const failure = (res, message, status = 400, errors = [], code = '') => {
   if (code) payload.code = code;
   return res.status(status).json(payload);
 };
-const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false });
+// Integration tests drive many auth flows from one address; skip the limiter only
+// when NODE_ENV=test so production behaviour is untouched.
+const skipInTest = () => config.nodeEnv === 'test';
+const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false, skip: skipInTest });
 app.use('/api/auth', limiter);
 app.use('/api/wallet', limiter);
 
 // Stricter limiters for email-sending and auth-sensitive endpoints
-const emailLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
-const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+const emailLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false, skip: skipInTest });
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, skip: skipInTest });
 app.use('/api/auth/register', emailLimiter);
 app.use('/api/auth/resend-verification', emailLimiter);
 app.use('/api/auth/forgot-password', emailLimiter);
@@ -241,123 +244,173 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 });
 app.post('/api/auth/reset-password', async (req, res) => {
   const { password, token } = req.body || {};
-  if (typeof token !== 'string' || token.length < 32 || typeof password !== 'string' || password.length < 8) return failure(res, 'Data reset password tidak valid.');
-  const hashed = await bcrypt.hash(password, 12);
+  if (typeof token !== 'string' || token.length < 32) return failure(res, 'Token reset password tidak valid.', 400, [], 'invalid_reset_token');
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) return failure(res, 'Password baru harus 8 sampai 128 karakter.', 400, [], 'weak_password');
+  const tokenHash = httpUtil.hash(token);
   try {
     const outboxId = await transaction(async client => {
-      // FOR UPDATE + used_at guard make consumption atomic: a double-submit or race
-      // only ever succeeds once.
-      const tokenRow = await client.query("SELECT user_id FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password' AND used_at IS NULL AND expires_at > now() FOR UPDATE", [httpUtil.hash(token)]);
-      if (!tokenRow.rowCount) throw new AppError('Token reset tidak valid atau sudah kedaluwarsa.', 400);
-      const userId = tokenRow.rows[0].user_id;
-      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, userId]);
-      await client.query('UPDATE auth_tokens SET used_at=now() WHERE token_hash=$1', [httpUtil.hash(token)]);
-      // Session revocation: every other session is ended by the password reset.
-      await client.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
-      const changed = await client.query('SELECT email,display_name FROM users WHERE id=$1', [userId]);
+      // Lock the token row for the whole transaction so two concurrent submits (or a
+      // double-click) can only ever consume it once. The lock also makes the
+      // used_at / expires_at checks below authoritative for the whole COMMIT.
+      const tokenRow = await client.query(
+        "SELECT id, user_id, used_at, (expires_at <= clock_timestamp()) AS expired FROM auth_tokens WHERE token_hash=$1 AND kind='reset_password' FOR UPDATE",
+        [tokenHash]
+      );
+      if (!tokenRow.rowCount) throw new AppError('Token reset password tidak valid.', 400, [], 'invalid_reset_token');
+      const row = tokenRow.rows[0];
+      // Distinct codes so the UI can explain exactly why the link was rejected.
+      if (row.used_at) throw new AppError('Token reset password sudah digunakan.', 400, [], 'used_reset_token');
+      if (row.expired) throw new AppError('Token reset password telah kedaluwarsa.', 400, [], 'expired_reset_token');
+      const hashed = await bcrypt.hash(password, 12);
+      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, row.user_id]);
+      // Mark used and revoke sessions in the same COMMIT as the password update, so a
+      // run that fails halfway can never leave a consumed token with an old password.
+      await client.query('UPDATE auth_tokens SET used_at=clock_timestamp() WHERE id=$1', [row.id]);
+      await client.query('DELETE FROM user_sessions WHERE user_id=$1', [row.user_id]);
+      await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [row.user_id, 'auth.password_reset', JSON.stringify({})]);
+      const changed = await client.query('SELECT email,display_name FROM users WHERE id=$1', [row.user_id]);
       return enqueueEmail(client, {
         payload: buildPasswordChangedEmail({ name: changed.rows[0]?.display_name || '', email: changed.rows[0]?.email || '' }),
-        userId,
+        userId: row.user_id,
       });
     });
     // Best-effort notice; a failure here must not undo the successful reset.
     await flushOutboxRow(outboxId).catch(() => {});
     response(res, null, 'Password berhasil diubah.');
   } catch (error) {
-    if (error instanceof AppError) return failure(res, error.message, error.status);
+    if (error instanceof AppError) return failure(res, error.message, error.status, error.errors, error.code);
     logger.error({ err: error.message }, 'Reset password gagal');
-    failure(res, 'Reset password gagal.', 500);
+    failure(res, 'Reset password gagal.', 500, [], 'internal_server_error');
   }
 });
 app.post('/api/auth/change-password', requireUser, async (req, res) => {
-  const { current, new: newPassword } = req.body || {};
-  if (typeof current !== 'string' || !current) return failure(res, 'Password saat ini diperlukan.', 400, [], 'current_password_required');
+  // Accept `new` (canonical payload) and `password` (legacy client alias) so an old
+  // frontend bundle can never silently send an empty new password.
+  const body = req.body || {};
+  const current = typeof body.current === 'string' ? body.current : '';
+  const newPassword = typeof body.new === 'string' && body.new ? body.new : (typeof body.password === 'string' ? body.password : '');
+  if (!current) return failure(res, 'Password saat ini diperlukan.', 400, [], 'current_password_required');
   if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) return failure(res, 'Password baru harus 8 sampai 128 karakter.', 400, [], 'weak_password');
   try {
-    const user = await pool.query('SELECT * FROM users WHERE id=$1', [req.user.id]);
-    const storedHash = user.rows[0]?.password_hash;
-    if (!storedHash) return failure(res, 'Akun tidak memiliki password.', 400);
-    // Validate the current password against the stored hash. Never compare the
-    // two frontend inputs directly: the database is the source of truth.
-    if (!(await bcrypt.compare(current, storedHash))) return failure(res, 'Password saat ini salah.', 401, [], 'invalid_current_password');
-    // New password must actually differ from the current one. Compare against the
-    // stored hash, not against the raw `current` input.
-    if (await bcrypt.compare(newPassword, storedHash)) return failure(res, 'Password baru harus berbeda dari password saat ini.', 400, [], 'same_password');
+    // Everything that decides the outcome runs in ONE transaction so a failure at any
+    // step (validation, hash, revoke) rolls the password back to its old value.
     const currentHash = httpUtil.hash(req.cookies.saku_session);
     const outboxId = await transaction(async client => {
-      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(newPassword, 12), req.user.id]);
+      // Lock the user row: two concurrent change-password requests are serialised.
+      const user = await client.query('SELECT id,email,display_name,password_hash FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
+      const account = user.rows[0];
+      if (!account?.password_hash) throw new AppError('Akun tidak memiliki password.', 400, [], 'account_no_password');
+      // Validate the current password against the STORED hash. Never compare the two
+      // frontend inputs against each other: the database is the source of truth.
+      if (!(await bcrypt.compare(current, account.password_hash))) {
+        throw new AppError('Password saat ini salah.', 401, [], 'invalid_current_password');
+      }
+      // New password must actually differ from the current one. Compare against the
+      // stored hash (bcrypt.compare), NEVER against the raw input string.
+      if (await bcrypt.compare(newPassword, account.password_hash)) {
+        throw new AppError('Password baru harus berbeda dari password saat ini.', 400, [], 'password_unchanged');
+      }
+      const hashed = await bcrypt.hash(newPassword, 12);
+      await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashed, req.user.id]);
       // Keep the current session, end every other device.
       await client.query('DELETE FROM user_sessions WHERE user_id=$1 AND token_hash <> $2', [req.user.id, currentHash]);
       await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [req.user.id, 'auth.password_changed', JSON.stringify({})]);
       return enqueueEmail(client, {
-        payload: buildPasswordChangedEmail({ name: user.rows[0].display_name, email: user.rows[0].email }),
+        payload: buildPasswordChangedEmail({ name: account.display_name, email: account.email }),
         userId: req.user.id,
       });
     });
     await flushOutboxRow(outboxId).catch(() => {});
     response(res, null, 'Password diubah.');
-  } catch (error) { logger.error({ err: error.message }, 'Gagal mengubah password'); failure(res, 'Gagal mengubah password.', 500); }
+  } catch (error) {
+    if (error instanceof AppError) return failure(res, error.message, error.status, error.errors, error.code);
+    logger.error({ err: error.message }, 'Gagal mengubah password');
+    failure(res, 'Gagal mengubah password.', 500, [], 'internal_server_error');
+  }
 });
 app.post('/api/auth/change-email', requireUser, async (req, res) => {
   const { email, password } = req.body || {};
   const nextEmail = String(email || '').trim().toLowerCase();
-  if (!/^\S+@\S+\.\S+$/.test(nextEmail)) return failure(res, 'Email tidak valid.');
+  if (!/^\S+@\S+\.\S+$/.test(nextEmail) || nextEmail.length > 254) return failure(res, 'Email tidak valid.', 400, [], 'invalid_email');
   // Re-authenticate: a hijacked session must not be able to repoint the account.
-  if (typeof password !== 'string' || !password) return failure(res, 'Password saat ini diperlukan.', 400);
+  if (typeof password !== 'string' || !password) return failure(res, 'Password saat ini diperlukan.', 400, [], 'current_password_required');
   try {
-    const user = await pool.query('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
-    if (!(await bcrypt.compare(password, user.rows[0]?.password_hash || ''))) return failure(res, 'Password salah.', 401);
+    // The request NEVER changes users.email. It only stores pending_email and sends a
+    // confirmation link; the address is committed solely by confirm-email-change.
     const { outboxId } = await transaction(async client => {
-      const existing = await client.query('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2', [nextEmail, req.user.id]);
-      if (existing.rowCount) throw new AppError('Email sudah terdaftar.', 409);
-      await client.query('UPDATE users SET pending_email=$1 WHERE id=$2', [nextEmail, req.user.id]);
-      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='change_email' AND used_at IS NULL", [req.user.id]);
+      // Lock the user row so two concurrent requests cannot race pending_email.
+      const user = await client.query('SELECT id,email,display_name,password_hash FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
+      const account = user.rows[0];
+      if (!account?.password_hash) throw new AppError('Akun tidak memiliki password.', 400, [], 'account_no_password');
+      if (!(await bcrypt.compare(password, account.password_hash))) {
+        throw new AppError('Password salah.', 401, [], 'invalid_current_password');
+      }
+      if (String(account.email).toLowerCase() === nextEmail) {
+        throw new AppError('Email baru masih sama dengan email saat ini.', 400, [], 'email_unchanged');
+      }
+      const existing = await client.query('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2', [nextEmail, account.id]);
+      if (existing.rowCount) throw new AppError('Email sudah terdaftar.', 409, [], 'email_already_registered');
+      const pendingTaken = await client.query('SELECT 1 FROM users WHERE lower(pending_email)=lower($1) AND id<>$2', [nextEmail, account.id]);
+      if (pendingTaken.rowCount) throw new AppError('Email sedang diklaim akun lain.', 409, [], 'email_already_registered');
+      await client.query('UPDATE users SET pending_email=$1 WHERE id=$2', [nextEmail, account.id]);
+      // Supersede any earlier, unused change-email tokens for this account.
+      await client.query("UPDATE auth_tokens SET used_at=COALESCE(used_at, clock_timestamp()) WHERE user_id=$1 AND kind='change_email' AND used_at IS NULL", [account.id]);
       const raw = generateSecureToken();
       const tokenHash = httpUtil.hash(raw);
-      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'change_email',$2,now()+($3 * interval '1 hour'),'pending')", [req.user.id, tokenHash, config.resend.emailVerificationTtlHours]);
+      await client.query("INSERT INTO auth_tokens(user_id,kind,token_hash,expires_at,delivery_status) VALUES($1,'change_email',$2,now()+($3 * interval '1 hour'),'pending')", [account.id, tokenHash, config.resend.emailVerificationTtlHours]);
       const id = await enqueueEmail(client, {
-        payload: buildEmailChangeEmail({ name: req.user.display_name, email: nextEmail, token: raw }),
-        userId: req.user.id, tokenHash,
+        payload: buildEmailChangeEmail({ name: account.display_name, email: nextEmail, token: raw }),
+        userId: account.id, tokenHash,
       });
+      await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [account.id, 'auth.email_change_requested', JSON.stringify({})]);
       return { outboxId: id };
     });
     const delivery = await flushOutboxRow(outboxId);
     if (!delivery.delivered && delivery.reason !== 'resend_not_configured') {
       // The request is queued for retry; do not claim it was sent.
-      return failure(res, 'Email konfirmasi sedang antre dikirim ulang. Coba lagi sebentar.', 503);
+      return failure(res, 'Email konfirmasi sedang antre dikirim ulang. Coba lagi sebentar.', 503, [], 'email_delivery_failed');
     }
     response(res, null, delivery.reason === 'resend_not_configured'
       ? 'Layanan email belum dikonfigurasi; konfirmasi akan dikirim setelah aktif.'
       : 'Email dikirim. Buka tautan konfirmasi untuk menyelesaikan perubahan.');
   } catch (error) {
-    if (error instanceof AppError) return failure(res, error.message, error.status);
+    if (error instanceof AppError) return failure(res, error.message, error.status, error.errors, error.code);
     logger.error({ err: error.message }, 'Gagal mengubah email');
-    failure(res, 'Gagal mengubah email.', 500);
+    failure(res, 'Gagal mengubah email.', 500, [], 'internal_server_error');
   }
 });
 app.post('/api/auth/confirm-email-change', async (req, res) => {
   const { token } = req.body || {};
-  if (typeof token !== 'string' || token.length < 32) return failure(res, 'Token tidak valid.', 400);
+  if (typeof token !== 'string' || token.length < 32) return failure(res, 'Token tidak valid.', 400, [], 'invalid_token');
   try {
     await transaction(async client => {
-      const consumed = await client.query("UPDATE auth_tokens SET used_at=clock_timestamp() WHERE token_hash=$1 AND kind='change_email' AND used_at IS NULL AND expires_at > clock_timestamp() RETURNING user_id", [httpUtil.hash(token)]);
-      if (!consumed.rowCount) throw new AppError('Token konfirmasi tidak valid atau sudah kedaluwarsa.', 400);
-      const userId = consumed.rows[0].user_id;
+      // Lock + classify the token first so we can tell invalid / expired / used apart.
+      const found = await client.query(
+        "SELECT id, user_id, used_at, (expires_at <= clock_timestamp()) AS expired FROM auth_tokens WHERE token_hash=$1 AND kind='change_email' FOR UPDATE",
+        [httpUtil.hash(token)]
+      );
+      if (!found.rowCount) throw new AppError('Token konfirmasi tidak valid.', 400, [], 'invalid_token');
+      const row = found.rows[0];
+      if (row.used_at) throw new AppError('Token konfirmasi sudah digunakan.', 400, [], 'used_token');
+      if (row.expired) throw new AppError('Token konfirmasi sudah kedaluwarsa.', 400, [], 'expired_token');
+      const userId = row.user_id;
       const pending = await client.query('SELECT pending_email FROM users WHERE id=$1 FOR UPDATE', [userId]);
       const nextEmail = pending.rows[0]?.pending_email;
-      if (!nextEmail) throw new AppError('Tidak ada perubahan email yang menunggu konfirmasi.', 400);
+      if (!nextEmail) throw new AppError('Tidak ada perubahan email yang menunggu konfirmasi.', 400, [], 'no_pending_email');
       // Guard against a race where the target email was claimed by another signup.
       const taken = await client.query('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2', [nextEmail, userId]);
-      if (taken.rowCount) throw new AppError('Email sudah dipakai akun lain.', 409);
-      await client.query('UPDATE users SET email=$1,pending_email=NULL WHERE id=$2', [nextEmail, userId]);
-      // Security: changing the login email ends every other session.
+      if (taken.rowCount) throw new AppError('Email sudah dipakai akun lain.', 409, [], 'email_already_registered');
+      await client.query('UPDATE users SET email=$1,pending_email=NULL,email_verified_at=clock_timestamp() WHERE id=$2', [nextEmail, userId]);
+      await client.query('UPDATE auth_tokens SET used_at=clock_timestamp() WHERE id=$1', [row.id]);
+      // Security: changing the login email ends every session.
       await client.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
+      await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)', [userId, 'auth.email_changed', JSON.stringify({})]);
     });
     response(res, null, 'Email berhasil diperbarui. Silakan masuk kembali.');
   } catch (error) {
-    if (error instanceof AppError) return failure(res, error.message, error.status);
+    if (error instanceof AppError) return failure(res, error.message, error.status, error.errors, error.code);
     logger.error({ err: error.message }, 'Konfirmasi email gagal');
-    failure(res, 'Konfirmasi email gagal.', 500);
+    failure(res, 'Konfirmasi email gagal.', 500, [], 'internal_server_error');
   }
 });
 
