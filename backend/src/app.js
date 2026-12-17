@@ -37,6 +37,12 @@ const signatureOk = (mime, buffer) => {
 const avatarFile = (req, name) => path.join(avatarDir, req.user.id, name);
 
 const app = express();
+// Behind the Traefik reverse proxy every request arrives from the proxy, and
+// X-Forwarded-For carries the real client address. Trust exactly one proxy hop so
+// express-rate-limit keys on the client IP (and stops warning about the header).
+// Request counts still come from a single trusted hop, so a client cannot spoof
+// the header to bypass a limiter.
+app.set('trust proxy', 1);
 app.use(helmet());
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
