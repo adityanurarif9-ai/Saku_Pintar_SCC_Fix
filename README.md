@@ -1,13 +1,13 @@
 # Saku_Pintar_SCC_Fix
 bismilah SCC
 
-React + Vite, Supabase Auth dan database per akun, serta dukungan instalasi PWA.
+React + Vite frontend dengan backend Node.js 22 + Express, database PostgreSQL lokal, dan pengiriman email transaksional melalui Resend. Autentikasi dan email verifikasi dibangun di atas backend lokal (bukan Supabase Auth). Ada dukungan instalasi PWA.
 
 Jalankan `npm install`, `npm run dev`, dan `npm run build` untuk produksi.
-Panduan pengaturan backend dan menu akun: [PANDUAN-SUPABASE.md](PANDUAN-SUPABASE.md).
-Untuk instalasi baru jalankan migrasi 001, 002, dan 003 berurutan. Untuk proyek yang sudah aktif, jalankan hanya migrasi lanjutan yang belum diterapkan.
+Panduan pengaturan email dan backend: [docs/RESEND-INTEGRATION.md](docs/RESEND-INTEGRATION.md), [docs/PRODUCTION-EMAIL-SETUP.md](docs/PRODUCTION-EMAIL-SETUP.md).
+Untuk instalasi baru jalankan seluruh migrasi di `database/migrations/` berurutan (`001` hingga `005`) dengan `npm run db:migrate`. Untuk proyek yang sudah aktif, jalankan hanya migrasi baru yang belum diterapkan (dilacak via `schema_migrations`).
 
-Jalankan juga migrasi 003 untuk maintenance terpusat dan perlindungan perubahan dompet selama pembaruan. Pengaturan ada di tab Admin; mulai dalam keadaan nonaktif. Konfirmasi email menggunakan alamat produksi, dengan tombol kirim ulang untuk tautan lama. Konfigurasi dan alur operasional dijelaskan di panduan Supabase. Pemeriksaan: `npm run test:maintenance`.
+Pengaturan maintenance terpusat ada di tab Admin; mulai dalam keadaan nonaktif. Konfirmasi email menggunakan alamat produksi, dengan tombol kirim ulang untuk tautan lama. Pemeriksaan: `npm run test:maintenance`.
 
 Pemeriksaan: `npm run test:db`, `npm run test:features`, `npm run test:account`.
 
@@ -31,7 +31,7 @@ Formulir pengeluaran dan transfer sekarang menyediakan tanggal serta catatan. Su
 
 ## Desain email verifikasi
 
-Template dan cara pemasangan tersedia di [PANDUAN-EMAIL-VERIFIKASI.md](PANDUAN-EMAIL-VERIFIKASI.md). File `supabase/templates/confirm-signup.html` harus disalin ke template **Confirm sign up** di dashboard Supabase; commit atau deploy frontend tidak memasangnya otomatis.
+Template email dikirim langsung oleh backend dari `backend/src/services/mailer.js`. Tidak ada template yang perlu dipasang di dashboard pihak ketiga; commit atau deploy tidak membutuhkan langkah manual tambahan. Lihat [docs/EMAIL-VERIFICATION.md](docs/EMAIL-VERIFICATION.md) untuk alur token dan status pengiriman.
 
 ## Indikator kebiasaan belanja dan motivasi
 

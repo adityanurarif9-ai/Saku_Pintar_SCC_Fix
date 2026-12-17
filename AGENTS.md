@@ -1,7 +1,8 @@
 # SakuPintar production updates
 
-- The owner requested maintenance while production updates are in progress. Before a production deployment or database change, enable maintenance using the existing admin control or the project owner's authenticated Supabase SQL Editor. Read `PANDUAN-SUPABASE.md` for the exact status update queries.
+- The owner requested maintenance while production updates are in progress. Before a production deployment or database change, enable maintenance using the existing admin control (Admin tab → Maintenance) or the project owner's authenticated database access. Read `docs/PRODUCTION-EMAIL-SETUP.md` and `PANDUAN-SUPABASE.md` for the exact status update queries (currently `app_settings`).
 - Keep the maintenance window brief. Verify the published application and required database changes, then turn maintenance off. Report any blocker that prevents restoring service; do not leave maintenance enabled after a successful update.
 - Do not activate production maintenance for local development, mock UI tests, or read-only checks. If this feature has not yet been installed, implement and test it locally first.
-- Frontend code must not create admin privileges or contain service-role credentials. Backend functions and RLS determine admin access and data ownership.
-- Email confirmation/reset destinations must use the canonical production app URL. Local redirects require explicit dev-only opt in; do not change Supabase's production Site URL to localhost.
+- Frontend code must not create admin privileges or contain service-role/API-key credentials. Backend routes, PostgreSQL checks, and the local session table determine admin access and data ownership.
+- Email confirmation/reset destinations must use the canonical production app URL. Local redirects require explicit dev-only opt in; do not point the production `APP_BASE_URL` at localhost.
+- The runtime database is local PostgreSQL (migrations `001`–`005`). Supabase is no longer used for auth or storage. Do not reintroduce Supabase Auth, Supabase database, or browser-side Supabase keys.
