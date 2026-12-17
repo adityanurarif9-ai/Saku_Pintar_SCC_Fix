@@ -21,7 +21,9 @@
     "test:maintenance": "node --test tests/auth-redirect.mjs && node tests/maintenance-db.mjs",
     "test:auth": "node --test tests/auth-limits.mjs tests/auth-redirect.mjs tests/read-timeout.mjs",
     "test:email": "node --test tests/email-mailer.mjs && node --test tests/email-token-lifecycle.mjs",
-    "test:audit": "node --test tests/audit-ux.mjs"
+    "test:audit": "node --test tests/audit-ux.mjs",
+    "test:auth-e2e": "NODE_ENV=test node --test tests/auth-integration.mjs",
+    "test:recovery": "node tests/browser-recovery.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
