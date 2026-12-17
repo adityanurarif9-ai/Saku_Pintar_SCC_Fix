@@ -6,3 +6,6 @@ dist/
 !.env.example
 
 .local-data/
+
+# Runtime storage (uploaded avatars, local data)
+storage/

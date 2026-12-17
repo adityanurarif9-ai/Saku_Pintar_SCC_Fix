@@ -26,6 +26,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  // Never cache API or auth traffic: those responses are user-specific and must
+  // always come from the network so a new deploy and fresh session are seen.
+  if (url.pathname.startsWith('/api/')) return;
   if (event.request.mode === 'navigate') {
     // An online visit must receive the current deployment, including new build-time config.
     // The version-matched precache remains the fallback when offline or the server fails.
