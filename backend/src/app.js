@@ -12,7 +12,7 @@ import { pool, transaction } from './db.js';
 import { config } from './config.js';
 import { logger } from './logger.js';
 import * as httpUtil from './utils/http.js';
-import { getSummary, mutateWallet } from './services/wallet.js';
+import { getSummary, mutateWallet, createSavingsGoal } from './services/wallet.js';
 import {
   buildVerificationEmail, buildPasswordResetEmail, buildEmailChangeEmail,
   buildPasswordChangedEmail, buildWelcomeEmail, isProviderConfigured,
@@ -46,6 +46,9 @@ app.set('trust proxy', 1);
 app.use(helmet());
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
+// Session/profile/wallet responses must always reflect the current cookie,
+// including immediately after login and logout (also outside the service worker).
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
 // CSRF mitigation for cookie-based auth: same-site cookie + reject cross-origin
 // state-changing requests whose Origin does not match the app's own host.
@@ -102,7 +105,7 @@ async function requireUser(req, res, next) {
   try { req.user = await userFromRequest(req); if (!req.user) return next(new AppError('Login diperlukan.', 401)); next(); } catch (error) { next(error); }
 }
 async function requireAdmin(req, res, next) {
-  return requireUser(req, res, () => { if (req.user.role !== 'admin') return next(new AppError('Akses admin diperlukan.', 403)); next(); });
+  return requireUser(req, res, error => { if (error) return next(error); if (req.user.role !== 'admin') return next(new AppError('Akses admin diperlukan.', 403)); next(); });
 }
 
 app.get('/api/health', async (_req, res) => { try { await pool.query('SELECT 1'); response(res, { status: 'ok', database: 'connected' }); } catch { failure(res, 'Database tidak tersedia.', 503); } });
@@ -458,16 +461,10 @@ async function mutate(req, res, kind) {
 
 // Savings and budgets
 app.post('/api/savings/goals', requireUser, async (req, res) => {
-  const { name, target, initialAmount = 0, notes = '' } = req.body || {};
-  const value = Number(target), initial = Number(initialAmount);
-  if (!String(name || '').trim() || !Number.isSafeInteger(value) || value < 1 || value > 999999999999 || !Number.isSafeInteger(initial) || initial < 0 || initial > value || String(notes).length > 300) return failure(res, 'Data target tabungan tidak valid.');
-  try { const result = await transaction(async client => {
-    const wallet = await client.query('SELECT balance FROM wallet_accounts WHERE user_id=$1 FOR UPDATE', [req.user.id]);
-    if (!wallet.rows[0] || Number(wallet.rows[0].balance) < initial) throw new AppError('Saldo tidak cukup.', 400);
-    const goal = await client.query('INSERT INTO savings_goals(user_id,name,target,saved,notes) VALUES($1,$2,$3,$4,$5) RETURNING id,name,target,saved,notes', [req.user.id, String(name).trim(), value, initial, String(notes)]);
-    if (initial) await client.query('UPDATE wallet_accounts SET balance=balance-$1 WHERE user_id=$2', [initial, req.user.id]);
-    return goal.rows[0];
-  }); response(res, result, 'Target tabungan dibuat.', 201); } catch (error) { failure(res, error.message || 'Gagal membuat target.', error.status || 500); }
+  try {
+    const result=await transaction(client=>createSavingsGoal(client,req.user.id,req.body||{},req.get('Idempotency-Key')));
+    response(res,result.goal,result.duplicate?'Target tabungan sebelumnya dikembalikan.':'Target tabungan dibuat.',result.duplicate?200:201);
+  } catch(error){failure(res,error.message||'Gagal membuat target.',error.status||500);}
 });
 app.post('/api/savings/transfer', requireUser, async (req, res) => {
   const { goalId, amount, date, notes = '' } = req.body || {};

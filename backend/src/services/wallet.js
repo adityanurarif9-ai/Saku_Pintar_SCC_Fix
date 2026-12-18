@@ -1,4 +1,5 @@
 import { badRequest, conflict, notFound } from '../lib/errors.js';
+import {createHash,randomUUID} from 'node:crypto';
 
 export const EXPENSE_CATEGORIES = ['Makanan', 'Transportasi', 'Pendidikan', 'Hiburan', 'Belanja', 'Lainnya'];
 export const num = value => (value == null ? 0 : Number(value));
@@ -44,6 +45,31 @@ async function snapshot(db, userId) {
 
 export async function getSummary(db, userId) {
   return snapshot(db, userId);
+}
+
+export async function createSavingsGoal(client,userId,input,key) {
+  const {name,target,initialAmount=0,notes='',date}=input;
+  const title=String(name||'').trim(),value=Number(target),initial=Number(initialAmount),note=String(notes),txDate=date||todayJakarta();
+  if(!title||title.length>60||!Number.isSafeInteger(value)||value<1||value>999999999999||!Number.isSafeInteger(initial)||initial<0||initial>value||note.length>300||!validDate(txDate))throw badRequest('Data target tabungan tidak valid.');
+  if(key&&(typeof key!=='string'||key.length>200))throw badRequest('Idempotency-Key tidak valid.');
+  const fingerprint=JSON.stringify({name:title,target:value,initialAmount:initial,notes:note,date:txDate});
+  if(key){
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`goal:${userId}:${key}`]);
+    const previous=await client.query("SELECT data FROM audit_logs WHERE user_id=$1 AND action='savings.goal.created' AND data->>'idempotency_key'=$2 LIMIT 1",[userId,key]);
+    if(previous.rowCount){if(previous.rows[0].data.fingerprint!==fingerprint)throw conflict('Idempotency-Key sudah digunakan untuk data berbeda.');return {goal:previous.rows[0].data.goal,duplicate:true};}
+  }
+  const wallet=await client.query('SELECT balance FROM wallet_accounts WHERE user_id=$1 FOR UPDATE',[userId]);
+  if(!wallet.rows[0]||num(wallet.rows[0].balance)<initial)throw badRequest('Saldo tidak cukup.');
+  const inserted=await client.query('INSERT INTO savings_goals(user_id,name,target,saved,notes) VALUES($1,$2,$3,0,$4) RETURNING id',[userId,title,value,note]);
+  if(initial){
+    // The initial allocation is a real savings transfer, recorded by the same
+    // atomic ledger engine as later deposits, so Excel can reconcile the balance.
+    const initialKey='goal-initial:'+createHash('sha256').update(key||randomUUID()).digest('hex');
+    await mutateWallet(client,{userId,kind:'transfer',amount:initial,name:'Tabungan '+title,category:'Tabungan',date:txDate,notes:note,goalId:inserted.rows[0].id,idempotencyKey:initialKey});
+  }
+  const goal=(await client.query('SELECT id,name,target,saved,notes FROM savings_goals WHERE id=$1 AND user_id=$2',[inserted.rows[0].id,userId])).rows[0];
+  await client.query('INSERT INTO audit_logs(user_id,action,data) VALUES($1,$2,$3)',[userId,'savings.goal.created',JSON.stringify({idempotency_key:key||null,fingerprint,goal})]);
+  return {goal,duplicate:false};
 }
 
 export async function mutateWallet(client, input) {

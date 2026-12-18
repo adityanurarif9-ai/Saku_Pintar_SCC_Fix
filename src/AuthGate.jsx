@@ -18,8 +18,11 @@ function readDeepLink() {
   const urlToken = params.get('token') || '';
   // Keep the token only in this tab's session storage so refresh does not destroy
   // the reset flow after the raw token is removed from the address bar.
-  if (recovery && urlToken) window.sessionStorage.setItem('saku_recovery_token', urlToken);
-  const storedToken = recovery ? window.sessionStorage.getItem('saku_recovery_token') || '' : '';
+  let storedToken = '';
+  try {
+    if (recovery && urlToken) window.sessionStorage.setItem('saku_recovery_token', urlToken);
+    storedToken = recovery ? window.sessionStorage.getItem('saku_recovery_token') || '' : '';
+  } catch { /* A blocked storage API must not prevent a valid email link opening. */ }
   return {
     recovery,
     verification: params.has('verification'),
@@ -28,9 +31,14 @@ function readDeepLink() {
   };
 }
 
-export default function AuthGate({ children, runtime }) {
+function authenticatedUser(user) {
+  if (!user?.id || !['admin', 'user'].includes(user.role)) throw new Error('Profil belum dapat dimuat.');
+  return { ...user, display_name: user.display_name || '' };
+}
+
+export default function AuthGate({ children, runtime, client = api }) {
   // Captured once per mount; never re-derived from the URL after cleanup.
-  const deepLink = useRef(readDeepLink()).current;
+  const [deepLink] = useState(readDeepLink);
   const [session, setSession] = useState(null);
   const [checking, setChecking] = useState(true);
   const [profile, setProfile] = useState(null);
@@ -48,7 +56,9 @@ export default function AuthGate({ children, runtime }) {
   const [adminEntry, setAdminEntry] = useState(false);
   const [deletedNotice, setDeletedNotice] = useState(false);
   const sessionSeq = useRef(0);
-  const consumedRef = useRef({ verification: false, emailChange: false });
+  // Retain the single-use request, not just a "started" boolean. A replayed
+  // effect must subscribe to its result after the previous effect was cleaned up.
+  const linkRequests = useRef({ verification: null, emailChange: null });
 
   // --- Session bootstrap: fetch the authenticated user once on mount. ----------
   useEffect(() => {
@@ -69,53 +79,40 @@ export default function AuthGate({ children, runtime }) {
     // `recovery` never auto-consumes the token: the user types a new password and
     // submits. Only verification / email-change run once on mount (guarded so a
     // Strict Mode remount cannot fire the request twice).
-    if (verification && !consumedRef.current.verification) {
-      consumedRef.current.verification = true;
+    if (verification) {
       if (deepLink.token) {
-        api.verifyEmail(deepLink.token).then(() => { if (active) { setVerificationState('success'); setVerificationMessage('Email berhasil diverifikasi. Silakan masuk.'); } }).catch(error => { if (active) { setVerificationState('error'); setVerificationMessage(error.message || 'Tautan verifikasi tidak valid atau sudah kedaluwarsa.'); } });
+        linkRequests.current.verification ||= Promise.resolve().then(() => client.verifyEmail(deepLink.token));
+        linkRequests.current.verification.then(() => { if (active) { setVerificationState('success'); setVerificationMessage('Email berhasil diverifikasi. Silakan masuk.'); } }).catch(error => { if (active) { setVerificationState('error'); setVerificationMessage(error.message || 'Tautan verifikasi tidak valid atau sudah kedaluwarsa.'); } });
       } else {
         setVerificationState('error'); setVerificationMessage('Token verifikasi tidak ditemukan.');
       }
     }
-    if (emailChange && !consumedRef.current.emailChange) {
-      consumedRef.current.emailChange = true;
+    if (emailChange) {
       if (deepLink.token) {
-        api.confirmEmailChange(deepLink.token).then(() => { if (active) { setEmailChangeState('success'); setEmailChangeMessage('Email berhasil diperbarui. Silakan masuk kembali.'); } }).catch(error => { if (active) { setEmailChangeState('error'); setEmailChangeMessage(error.message || 'Tautan konfirmasi tidak valid atau sudah kedaluwarsa.'); } });
+        linkRequests.current.emailChange ||= Promise.resolve().then(() => client.confirmEmailChange(deepLink.token));
+        linkRequests.current.emailChange.then(() => { if (active) { setEmailChangeState('success'); setEmailChangeMessage('Email berhasil diperbarui. Silakan masuk kembali.'); } }).catch(error => { if (active) { setEmailChangeState('error'); setEmailChangeMessage(error.message || 'Tautan konfirmasi tidak valid atau sudah kedaluwarsa.'); } });
       } else {
         setEmailChangeState('error'); setEmailChangeMessage('Token konfirmasi tidak ditemukan.');
       }
     }
-    api.me().then(user => {
+    client.me().then(user => {
       if (!active || seq !== sessionSeq.current) return;
+      const next = authenticatedUser(user);
       trace('session.check.end', { ok: true });
-      setSession({ user });
+      setProfile(next);
+      setSession({ user: next });
       setProblem('');
     }).catch(error => {
       if (!active || seq !== sessionSeq.current) return;
       traceError('session.check.error', error);
       if (error?.status === 401) { setSession(null); setProblem(''); return; }
-      setSession(null);
+      setSession(null); setProfile(null);
       setProblem(error?.message || 'Tidak dapat terhubung ke server. Periksa koneksimu lalu coba lagi.');
     }).finally(() => {
       if (active && seq === sessionSeq.current) setChecking(false);
     });
     return () => { active = false; };
-  }, [verification, emailChange, attempt, deepLink]);
-
-  // --- Profile hydration ---
-  useEffect(() => {
-    if (!session) return;
-    setProfile(current => current?.id === session.user.id ? current : null);
-    let active = true;
-    Promise.resolve({ ...session.user, display_name: session.user.display_name || '' })
-      .then(data => {
-        if (!active) return;
-        if (data && ['admin', 'user'].includes(data.role)) { setProfile(data); setProblem(''); }
-        else setProblem('Profil belum dapat dimuat.');
-      })
-      .catch(() => { if (active) setProblem('Profil gagal dimuat.'); });
-    return () => { active = false; };
-  }, [session?.user.id]);
+  }, [verification, emailChange, attempt, deepLink, client]);
 
   // --- Avatar URL refresh ---
   useEffect(() => {
@@ -137,19 +134,22 @@ export default function AuthGate({ children, runtime }) {
   }
 
   function completeLogin(user) {
-    if (!user?.id) return;
+    const next = authenticatedUser(user);
     // Invalidate any session check still in flight from mount so its 401 (sent
     // before the login cookie existed) cannot wipe the fresh session.
     sessionSeq.current += 1;
     setProblem('');
     setChecking(false);
-    setSession({ user });
+    setDeletedNotice(false);
+    setProfile(next);
+    setSession({ user: next });
   }
 
   async function signOut(options = {}) {
-    if (!options.deleted) { try { await api.logout(); } catch { /* session may already be invalid */ } }
+    sessionSeq.current += 1;
+    if (!options.deleted) { try { await client.logout(); } catch { /* session may already be invalid */ } }
     if (options.deleted) setDeletedNotice(true);
-    setProfile(null); setSession(null); setRecovery(false);
+    setChecking(false); setProfile(null); setSession(null); setRecovery(false);
     setAvatarUrl('');
   }
 
@@ -196,7 +196,7 @@ export default function AuthGate({ children, runtime }) {
   }
 
   // 6. No session -> login screen.
-  if (!session) return <AuthScreen onLogin={completeLogin} adminAccess={runtime?.status.maintenance} onBackToMaintenance={() => setAdminEntry(false)} deletedNotice={deletedNotice || false}/>;
+  if (!session) return <AuthScreen client={client} onLogin={completeLogin} adminAccess={runtime?.status.maintenance} onBackToMaintenance={() => setAdminEntry(false)} deletedNotice={deletedNotice || false}/>;
 
   // 7. Authenticated -> dashboard.
   trace('dashboard.mount', { role: profile?.role });

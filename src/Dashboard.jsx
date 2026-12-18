@@ -111,11 +111,15 @@ export default function Dashboard({ account, api = defaultApi, runtime }) {
     if (!Number.isSafeInteger(amount) || amount <= 0) return setError('Masukkan nominal rupiah bulat yang valid.');
     submitLock.current = true; setSaving(true); setError('');
     try {
-      const next = await api.submit(modal, form);
-      setData(next);
+      // Mutation routes acknowledge a saved transaction/goal, not a wallet
+      // snapshot. Refresh separately so a failed read cannot invite a second
+      // submission of a transaction that has already succeeded.
+      await api.submit(modal, form);
       submitLock.current = false;
       closeModal();
       notify(modal === 'expense' ? 'Pengeluaran berhasil dicatat.' : 'Berhasil disimpan ke akunmu.');
+      setWalletLoading(true);
+      setReload(value => value + 1);
     } catch (error) { setError(walletMessage(error)); if (error?.message === 'Maintenance sedang berlangsung. Coba lagi setelah pembaruan selesai.') runtime?.refresh(); }
     finally { submitLock.current = false; setSaving(false); }
   }

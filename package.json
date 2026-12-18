@@ -23,7 +23,10 @@
     "test:email": "node --test tests/email-mailer.mjs && node --test tests/email-token-lifecycle.mjs",
     "test:audit": "node --test tests/audit-ux.mjs",
     "test:auth-e2e": "NODE_ENV=test node --test tests/auth-integration.mjs",
-    "test:recovery": "node tests/browser-recovery.mjs"
+    "test:recovery": "node tests/browser-recovery.mjs",
+    "test:login": "node --test tests/login-session.mjs",
+    "test:wallet-local": "node --experimental-test-module-mocks --test tests/wallet-local-qa.mjs",
+    "test:dashboard": "node --test tests/dashboard-save.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -48,6 +51,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.11",
+    "jsdom": "31.3.0",
     "vite": "^7.1.0"
   },
   "overrides": {

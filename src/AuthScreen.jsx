@@ -6,7 +6,7 @@ import InstallApp from './InstallApp';
 import { BusyLabel } from './Loading';
 import { rateLimited, readEmailPause, startEmailPause } from './auth-errors';
 
-export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, onExit, onLogin, adminAccess = false, onBackToMaintenance, deletedNotice = false }) {
+export default function AuthScreen({ recovery = false, resetToken = '', onRecovered, onExit, onLogin, adminAccess = false, onBackToMaintenance, deletedNotice = false, client = api }) {
   const [mode, setMode] = useState(recovery ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -29,7 +29,7 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Isi alamat email akunmu terlebih dahulu.'); return; }
     setResending(true); setError(''); setMessage('');
     try {
-      await api.resendVerification(email.trim());
+      await client.resendVerification(email.trim());
       setMessage('Jika akun masih perlu diverifikasi, email baru akan dikirim. Gunakan tautan terbaru dan periksa folder spam.');
       pauseEmail();
     } catch { setError('Email belum berhasil dikirim. Periksa koneksi dan coba lagi.'); }
@@ -54,11 +54,11 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
     setBusy(true); setError(''); setMessage('');
     try {
       if (mode === 'login') {
-        const user = await api.login(email, password);
+        const user = await client.login(email, password);
         onLogin?.(user);
       }
       if (mode === 'signup') {
-        await api.register(email, password, String(form.get('name')).trim());
+        await client.register(email, password, String(form.get('name')).trim());
         const sent = true; // backend always attempts delivery; outbox handles retry
         setMessage(sent
           ? 'Akun berhasil dibuat. Tautan verifikasi sudah dikirim ke emailmu. Buka tautan itu sebelum masuk, dan periksa folder spam.'
@@ -66,14 +66,14 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
         pauseEmail();
       }
       if (mode === 'forgot') {
-        await api.forgotPassword(email);
+        await client.forgotPassword(email);
         setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.');
         pauseEmail();
       }
       if (mode === 'reset') {
         // The token is kept in React state by AuthGate; never re-read it from the
         // URL (AuthGate strips it from the address bar on mount).
-        await api.resetPassword(password, resetToken);
+        await client.resetPassword(password, resetToken);
         // The backend has already revoked every session for this account and cleared
         // the recovery=1/token params, so reloading '/' shows the login page where
         // the user signs in with the password they just set.

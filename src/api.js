@@ -34,6 +34,7 @@ const request = async (path, options = {}) => {
       response = await fetch(path, {
         ...options,
         credentials: 'include',
+        cache: 'no-store',
         headers: { ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) },
         signal: controller.signal,
       });

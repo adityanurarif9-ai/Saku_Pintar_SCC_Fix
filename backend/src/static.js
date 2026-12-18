@@ -65,6 +65,8 @@ export function mountStatic(app) {
   app.get(/^(?!\/api\/).*/, (req, res, next) => {
     if (path.extname(req.path)) return next();
     res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(indexFile);
+    // Resolve inside the allowed static root. Sending an absolute filename can
+    // be rejected as a dotfile when a checkout lives under .codex/.config.
+    res.sendFile('index.html', { root: staticDir });
   });
 }
