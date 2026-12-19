@@ -58,16 +58,17 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
         onLogin?.(user);
       }
       if (mode === 'signup') {
-        await client.register(email, password, String(form.get('name')).trim());
-        const sent = true; // backend always attempts delivery; outbox handles retry
-        setMessage(sent
-          ? 'Akun berhasil dibuat. Tautan verifikasi sudah dikirim ke emailmu. Buka tautan itu sebelum masuk, dan periksa folder spam.'
-          : 'Akun berhasil dibuat. Email verifikasi sedang diproses otomatis; jika belum masuk, gunakan tombol kirim ulang di bawah setelah jeda.');
+        const result = await client.register(email, password, String(form.get('name')).trim());
+        setMessage(result?.emailDelivery === 'sent'
+          ? 'Akun berhasil dibuat. Tautan verifikasi sudah diterima layanan pengirim email. Periksa kotak masuk, Spam, dan Semua Email di Gmail; penerimaan email bisa memerlukan waktu.'
+          : result?.emailDelivery === 'skipped'
+            ? 'Akun berhasil dibuat, tetapi layanan email belum siap. Hubungi pengelola aplikasi; jangan mendaftar ulang dengan alamat yang sama.'
+            : 'Akun berhasil dibuat. Email verifikasi masih antre dan akan dicoba kirim ulang otomatis. Jika belum masuk, gunakan tombol kirim ulang setelah jeda; tidak perlu mendaftar lagi.');
         pauseEmail();
       }
       if (mode === 'forgot') {
         await client.forgotPassword(email);
-        setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk dan spam.');
+        setMessage('Jika email terdaftar, tautan pemulihan akan dikirim. Periksa kotak masuk, Spam, dan Semua Email di Gmail. Tunggu jeda sebelum meminta ulang, lalu gunakan tautan terbaru.');
         pauseEmail();
       }
       if (mode === 'reset') {
@@ -104,6 +105,7 @@ export default function AuthScreen({ recovery = false, resetToken = '', onRecove
               {error && <p role="alert" className="auth-error">{error}</p>}
               {message && <p role="status" className="auth-message">{message}</p>}
               <button className="full-button auth-submit" type="submit" disabled={busy || resending || !api || (emailAction && remaining > 0) || (mode === 'reset' && !resetToken)}>{busy ? <BusyLabel>Memproses…</BusyLabel> : emailAction && remaining > 0 ? `Pengiriman dijeda ${remaining} detik` : mode === 'login' ? 'Masuk ke SakuPintar' : mode === 'signup' ? 'Buat Akun' : mode === 'forgot' ? 'Kirim Tautan Pemulihan' : 'Simpan Password Baru'}</button>
+              {emailAction && <p className="auth-footnote">Email berisi tombol atau tautan, bukan kode angka. Pastikan alamat email sesuai dengan yang didaftarkan.</p>}
               {emailAction && remaining > 0 && <p className="auth-footnote">Jeda ini mencegah pengiriman berulang. Batas layanan email dapat berlangsung lebih lama.</p>}
               {mode === 'signup' && (message || error) && <button className="forgot-link" type="button" disabled={busy || resending} onClick={() => change('login')}>Sudah punya akun? Masuk di sini</button>}
               {['login', 'signup'].includes(mode) && <div className="resend-confirmation"><p>Belum menerima email atau tautan verifikasi bermasalah?</p><button type="button" disabled={busy || resending || remaining > 0 || !api} onClick={resendConfirmation}>{resending ? 'Mengirim email…' : remaining ? `Kirim ulang dalam ${remaining} detik` : 'Kirim ulang email verifikasi'}</button></div>}

@@ -33,6 +33,8 @@ async function mount(t,{client,url='https://saku.test/',strict=false}={}){
  return {text:()=>document.body.textContent,async click(label){const button=[...document.querySelectorAll('button')].find(b=>b.textContent===label);assert(button,'Missing button '+label);await act(async()=>button.click());},async login(){const form=document.querySelector('form');assert(form,'Login form missing');
   await act(async()=>{const input=document.querySelector('input[name="email"]');Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(input,'qa@example.test');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   document.querySelector('input[name="password"]').value='FixturePassword123!';
+  if(document.querySelector('input[name="name"]'))document.querySelector('input[name="name"]').value='QA';
+  if(document.querySelector('input[name="confirm"]'))document.querySelector('input[name="confirm"]').value='FixturePassword123!';
   await act(async()=>form.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));
  }};
 }
@@ -63,3 +65,10 @@ test('email-change confirmation resolves once under Strict Mode instead of hangi
  const pending=deferred();let calls=0;const view=await mount(t,{strict:true,url:'https://saku.test/?email-change=1&token=fixture-token',client:{me:noSession,confirmEmailChange:()=>{calls++;return pending.promise;}}});
  await act(async()=>pending.resolve({}));assert.equal(calls,1);assert.match(view.text(),/Email diperbarui/);
 });
+
+for(const [state,expected] of [['sent',/diterima layanan pengirim email/],['pending',/masih antre/],['skipped',/layanan email belum siap/]]){
+ test(`signup reports ${state} delivery without falsely promising inbox delivery`,async t=>{
+  const view=await mount(t,{client:{me:noSession,register:async()=>({emailDelivery:state})}});
+  await view.click('Daftar');await view.login();assert.match(view.text(),expected);assert.match(view.text(),/bukan kode angka/);assert.doesNotMatch(view.text(),/Tautan verifikasi sudah dikirim ke emailmu/);
+ });
+}
